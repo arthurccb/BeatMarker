@@ -1,0 +1,124 @@
+"""Mark beats on the selected timeline clips. Runs inside Resolve (Workspace > Scripts)."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+from beatmarker import placement
+
+ROOT = Path(__file__).resolve().parent.parent
+ANALYZER_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
+ANALYZER = ROOT / "beatmarker" / "analyze.py"
+CONFIG = ROOT / "config.json"
+LOG = ROOT / "last_run.log"
+DEFAULTS = {"mode": "beats", "every": 1, "beat_color": "Blue", "downbeat_color": "Red",
+            "replace_previous": True, "marker_origin": "clip", "analysis_timeout_seconds": 900}
+
+
+def load_config():
+    config = dict(DEFAULTS)
+    try:
+        config.update(json.loads(CONFIG.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    return config
+
+
+def analyze(path, timeout):
+    if not ANALYZER_PYTHON.is_file():
+        raise RuntimeError(f"The analyzer environment is missing ({ANALYZER_PYTHON}). Run setup.cmd in {ROOT}.")
+    child = subprocess.run([str(ANALYZER_PYTHON), str(ANALYZER), path], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for line in reversed(child.stdout.splitlines()):
+        if line.startswith("BEATS_RESULT:"):
+            result = json.loads(line[len("BEATS_RESULT:"):])
+            if not result.get("ok"):
+                raise RuntimeError(result.get("error", "analysis failed"))
+            return result
+    raise RuntimeError("The analyzer gave no result: " + (child.stderr or "")[-500:])
+
+
+def number(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def candidates(item, pool_item, timeline_fps):
+    """Ways Resolve can tell us which part of the file the clip plays, most trusted first."""
+    source_fps = number(pool_item.GetClipProperty("FPS")) or timeline_fps
+    left = number(item.GetLeftOffset(True)) or 0.0
+    duration = number(item.GetDuration(True)) or 0.0
+    start_frame, end_frame = number(item.GetSourceStartFrame()), number(item.GetSourceEndFrame())
+    return [
+        ("source time", number(item.GetSourceStartTime()), number(item.GetSourceEndTime())),
+        ("source frames", start_frame / source_fps if start_frame is not None else None,
+         (end_frame + 1) / source_fps if end_frame is not None else None),
+        ("left offset", left / timeline_fps, (left + duration) / timeline_fps),
+    ]
+
+
+def remove_previous(item):
+    removed = 0
+    for frame, info in (item.GetMarkers() or {}).items():
+        if str(info.get("customData", "")).startswith(placement.MARKER_TAG):
+            removed += bool(item.DeleteMarkerAtFrame(frame))
+    return removed
+
+
+def mark_item(item, timeline_fps, config, analyses, log):
+    name = item.GetName()
+    pool_item = item.GetMediaPoolItem()
+    path = pool_item.GetClipProperty("File Path") if pool_item else ""
+    if not path or not os.path.isfile(path):
+        return f"{name}: skipped - no media file behind this clip (compound, Fusion or generated clip?)."
+    if path not in analyses:
+        analyses[path] = analyze(path, config["analysis_timeout_seconds"])
+    result = analyses[path]
+    options = candidates(item, pool_item, timeline_fps)
+    window = placement.source_window(options, result["duration"])
+    log.append(f"{name}: file={path} duration={result['duration']} bpm={result['bpm']} cached={result['cached']}")
+    log.append(f"  start={item.GetStart(True)} dur={item.GetDuration(True)} left={item.GetLeftOffset(True)} "
+               f"speed={item.GetSpeed()} candidates={options} chosen={window}")
+    if not window:
+        return f"{name}: skipped - could not work out which part of the file this clip plays (see last_run.log)."
+    offset = int(round(number(item.GetLeftOffset(True)) or 0)) if config["marker_origin"] == "source" else 0
+    frames = placement.marker_frames(result["beats"], result["downbeats"], window[1:],
+                                     int(round(number(item.GetDuration(True)) or 0)), offset,
+                                     config["mode"], config["every"])
+    removed = remove_previous(item) if config["replace_previous"] else 0
+    added = 0
+    for frame, beat_number, is_down in frames:
+        color = config["downbeat_color"] if is_down else config["beat_color"]
+        label = "Downbeat" if is_down else f"Beat {beat_number}"
+        added += bool(item.AddMarker(frame, color, label, "", 1, f"{placement.MARKER_TAG}:{beat_number}"))
+    log.append(f"  markers: planned={len(frames)} added={added} removed={removed} first={frames[:4]}")
+    bpm = f", {result['bpm']:g} BPM" if result.get("bpm") else ""
+    return f"{name}: {added} markers{bpm} (range from {window[0]})."
+
+
+def mark_selected(resolve):
+    config = load_config()
+    project = resolve.GetProjectManager().GetCurrentProject()
+    timeline = project.GetCurrentTimeline() if project else None
+    if not timeline:
+        return "Open a timeline first."
+    items = timeline.GetSelectedClips() or []
+    if not items:
+        return "Select one or more clips in the timeline, then run Beat Markers again."
+    timeline_fps = number(timeline.GetSetting("timelineFrameRate")) or 25.0
+    analyses, lines, log = {}, [], [f"timeline={timeline.GetName()} fps={timeline_fps} config={config}"]
+    for item in items:
+        try:
+            lines.append(mark_item(item, timeline_fps, config, analyses, log))
+        except Exception as exc:  # noqa: BLE001 - one bad clip must not stop the others
+            lines.append(f"{item.GetName()}: failed - {exc}")
+            log.append(f"{item.GetName()}: {type(exc).__name__}: {exc}")
+    try:
+        LOG.write_text("\n".join(log) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return "\n".join(lines)

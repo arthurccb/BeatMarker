@@ -1,0 +1,9 @@
+{
+  "mode": "beats",
+  "every": 1,
+  "beat_color": "Blue",
+  "downbeat_color": "Red",
+  "replace_previous": true,
+  "marker_origin": "clip",
+  "analysis_timeout_seconds": 900
+}
