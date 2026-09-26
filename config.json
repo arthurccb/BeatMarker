@@ -1,7 +1,8 @@
 {
   "mode": "beats",
   "every": 1,
-  "beats_per_bar": 4,
+  "beats_per_bar": "auto",
+  "cycle_bars": "auto",
   "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"],
   "remove_doubles": true,
   "fold_double_time": true,

@@ -1,9 +1,9 @@
 # Beat Markers for DaVinci Resolve (trial)
 
 Select clips on the timeline, run **Workspace > Scripts > Beat Markers - Mark selected clips**, and each
-clip gets clip markers on its beats, coloured in a repeating 8-beat cycle (two bars of 4/4) so
-the same colour recurs every 8 beats: Red, Yellow, Green, Cyan, Blue, Purple, Pink, Cream. Red is
-always the first beat of a bar. Marker names read "Bar 12 . 3". The script finds
+clip gets clip markers on its beats in a repeating colour cycle: Red, Yellow, Green, Cyan, Blue,
+Purple, Pink, Cream. In 4/4 the cycle is two bars, so each colour recurs every 8 beats; in 3/4 and
+6/8 it is 6 beats. Red always starts a bar. Marker names read "Bar 12 . 3". The script finds
 each clip's audio file on its own; there is nothing to browse for.
 
 ## How it works
@@ -18,11 +18,12 @@ Resolve's scripting API has no beat detection of its own (checked against the 21
 |---|---|
 | `mode` | `"beats"` (all beats) or `"downbeats"` (bar starts only) |
 | `every` | keep every Nth beat, counted from the first downbeat (e.g. `2` = half-time) |
-| `beats_per_bar` | 4 for 4/4, 3 for waltzes |
+| `beats_per_bar` | `"auto"` (3, 4 or 6, from where the tracker hears bar starts), or a number to force it |
+| `cycle_bars` | `"auto"` (two bars of 3 or 4 beats, one bar of 6), or a number of bars |
 | `colors` | the colour cycle; its length sets the cycle (8 = two bars of 4). Resolve colours: Blue, Cyan, Green, Yellow, Red, Pink, Purple, Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream |
 | `remove_doubles` | drop a beat reported twice a few frames apart |
 | `fold_double_time` | where the tracker counts half-beats for a while, keep only the beats on the song's normal spacing. Turn off for songs that really double their tempo |
-| `fill_missed_beats` | add a beat where the tracker skipped one to three |
+| `fill_missed_beats` | add beats where the tracker skipped one to three, or counted every other beat for a stretch |
 | `replace_previous` | remove this tool's earlier markers first |
 | `marker_origin` | `"clip"` or `"source"`: see "Open questions" |
 
@@ -31,8 +32,9 @@ The tracker finds each beat on its own, so real tempo changes are followed autom
 also makes small mistakes. After analysis (cleanup settings apply without re-analysing):
 1. **Double hits**: a beat reported twice (two markers a few frames apart) loses the one that fits the neighbouring beats worse.
 2. **Half-beat stretches**: a run of at least 8 gaps at half the usual spacing is walked at the normal spacing, keeping only the beats on that grid.
-3. **Missed beats**: a gap of almost exactly 2-4 beats gets the missing beats evenly spaced.
-4. **Bar count**: detected downbeats are treated as evidence. The count holds one position in the bar and only moves when downbeats disagree several bars in a row, so a stretch where the tracker marks every other beat still gives 4-beat bars.
+3. **Missed beats and half-speed stretches**: a gap of almost exactly 2-4 times the usual spacing nearby gets the missing beats evenly spaced. This also fills passages where the tracker counted every other beat (sparse piano, vocals only). Gradual slowdowns such as a ritardando stay below 2x and are left as played.
+4. **Beats per bar**: 3 or 6 is chosen when the tracker's bar starts are more often a multiple of 3 beats apart than of 4.
+5. **Bar count**: detected downbeats are treated as evidence. The count holds one position in the bar and only moves when downbeats disagree several bars in a row, so a stretch where the tracker marks every other beat still gives 4-beat bars.
 
 `last_run.log` lists what the cleanup changed per song.
 

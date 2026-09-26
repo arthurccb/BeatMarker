@@ -12,7 +12,7 @@ ANALYZER_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 ANALYZER = ROOT / "beatmarker" / "analyze.py"
 CONFIG = ROOT / "config.json"
 LOG = ROOT / "last_run.log"
-DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": 4,
+DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": "auto", "cycle_bars": "auto",
             "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"],
             "remove_doubles": True, "fold_double_time": True, "fill_missed_beats": True,
             "replace_previous": True, "marker_origin": "clip", "analysis_timeout_seconds": 900}
@@ -95,14 +95,15 @@ def mark_item(item, timeline_fps, config, analyses, log):
                                      offset, config["mode"], config["every"])
     removed = remove_previous(item) if config["replace_previous"] else 0
     added = 0
-    per_bar = int(config["beats_per_bar"])
+    per_bar = result["cleanup"]["beats_per_bar"]
+    per_cycle = placement.cycle_bars(per_bar, config["cycle_bars"])
     for frame, bar, beat_number in frames:
-        color = placement.color_for(bar, beat_number, config["colors"], per_bar)
+        color = placement.color_for(bar, beat_number, config["colors"], per_bar, per_cycle)
         added += bool(item.AddMarker(frame, color, f"Bar {bar} . {beat_number}", f"beat {beat_number} of {per_bar}", 1,
                                      f"{placement.MARKER_TAG}:{bar}:{beat_number}"))
     log.append(f"  markers: planned={len(frames)} added={added} removed={removed} first={frames[:4]}")
     bpm = f", {result['bpm']:g} BPM" if result.get("bpm") else ""
-    return f"{name}: {added} markers{bpm} (range from {window[0]})."
+    return f"{name}: {added} markers{bpm}, {per_bar} beats per bar."
 
 
 def mark_selected(resolve):

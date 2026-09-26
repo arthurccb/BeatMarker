@@ -54,6 +54,16 @@ class Cleanup(unittest.TestCase):
         beats, added = placement.fill_missed([t for t in BEATS if t != 7.0])
         self.assertEqual((beats, added), (BEATS, 1))
 
+    def test_half_speed_stretch_is_filled(self):
+        sparse = [t for t in BEATS if t < 5 or t > 12 or (t * 2) % 2 == 0]  # 5-12 s: every other beat
+        beats, added = placement.fill_missed(sparse)
+        self.assertEqual(beats, BEATS)
+        self.assertEqual(added, 7)
+
+    def test_gradual_slowdown_is_left_alone(self):
+        slowing = [0.5 * i for i in range(20)] + [9.5 + 0.55 * k + 0.02 * k * k for k in range(1, 10)]
+        self.assertEqual(placement.fill_missed(slowing), (slowing, 0))
+
     def test_steady_tempo_is_left_alone(self):
         self.assertEqual(labels(), labels(remove_doubles=False, fold_double_time=False, fill_missed_beats=False))
 
@@ -78,10 +88,35 @@ class Bars(unittest.TestCase):
         self.assertEqual([(bar, n) for _, bar, n, _ in found], [(0, 3), (0, 4), (1, 1), (1, 2), (1, 3)])
 
 
+class Meter(unittest.TestCase):
+    def test_four_four_with_some_two_beat_bars(self):
+        self.assertEqual(placement.detect_meter(BEATS, BEATS[:16:2] + BEATS[16::4]), 4)
+
+    def test_six_beat_bars(self):
+        self.assertEqual(placement.detect_meter(BEATS, BEATS[::6] + BEATS[3:4]), 6)
+
+    def test_three_beat_bars(self):
+        self.assertEqual(placement.detect_meter(BEATS, BEATS[::3]), 3)
+
+    def test_clean_uses_detected_meter(self):
+        found, report = placement.clean(BEATS, BEATS[::6], {"beats_per_bar": "auto"})
+        self.assertEqual(report["beats_per_bar"], 6)
+        self.assertEqual([n for _, _, n, _ in found[:7]], [1, 2, 3, 4, 5, 6, 1])
+
+
 class Colors(unittest.TestCase):
     def test_eight_beat_cycle_spans_two_bars(self):
         cycle = [placement.color_for(bar, n, COLORS) for _, bar, n, _ in labels()[:16]]
         self.assertEqual(cycle, COLORS + COLORS)
+
+    def test_six_beat_bars_cycle_every_bar(self):
+        per_cycle = placement.cycle_bars(6)
+        self.assertEqual([placement.color_for(bar, n, COLORS, 6, per_cycle) for bar in (1, 2) for n in range(1, 7)],
+                         COLORS[:6] * 2)
+
+    def test_three_and_six_give_the_same_colours(self):
+        as_three = [placement.color_for(bar, n, COLORS, 3, placement.cycle_bars(3)) for bar in (1, 2, 3, 4) for n in (1, 2, 3)]
+        self.assertEqual(as_three, COLORS[:6] * 2)
 
     def test_pickup_beats_continue_the_cycle(self):
         self.assertEqual(placement.color_for(0, 4, COLORS), "Cream")

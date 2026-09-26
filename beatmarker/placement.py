@@ -103,21 +103,48 @@ def fold_double_time(beats, min_run=8, merge_gap=2):
     return [t for k, t in enumerate(beats) if k not in drop], len(drop)
 
 
-def fill_missed(beats, window=8, max_missing=3, tolerance=0.2):
-    """Insert beats where the tracker skipped one or a few (a gap of almost exactly 2-4 beats)."""
+def fill_missed(beats, window=16, max_missing=3, tolerance=0.2):
+    """Insert beats where the tracker skipped some: single gaps of almost exactly 2-4 beats, and whole
+    stretches where it switched to counting every other beat (common in quiet or sparse passages).
+
+    The reference spacing is the typical gap nearby, ignoring gaps far from the song's usual spacing,
+    so a stretch of doubled gaps is measured against the beat around it, not against itself. Gradual
+    tempo changes (a ritardando) stay below 2x and are left alone."""
+    if len(beats) < 3:
+        return list(beats), 0
+    gaps = [b - a for a, b in zip(beats, beats[1:])]
+    main = median(gaps)
     filled = list(beats)
     added = 0
-    for i in range(len(beats) - 1):
-        spacing = local_gap(beats, i, window, skip=i)
-        if not spacing:
-            continue
-        ratio = (beats[i + 1] - beats[i]) / spacing
+    for i, gap in enumerate(gaps):
+        nearby = [g for g in gaps[max(0, i - window):i + window + 1] if 0.6 * main <= g <= 1.6 * main]
+        spacing = median(nearby) or main
+        ratio = gap / spacing
         steps = round(ratio)
         if 2 <= steps <= max_missing + 1 and abs(ratio - steps) <= tolerance:
-            step = (beats[i + 1] - beats[i]) / steps
+            step = gap / steps
             filled.extend(round(beats[i] + step * k, 4) for k in range(1, steps))
             added += steps - 1
     return sorted(filled), added
+
+
+def detect_meter(beats, downbeats):
+    """Beats per bar from how far apart the tracker put its downbeats: 3, 4 or 6.
+
+    A count of 2 is read as 4 (the tracker often halves bars in sparse passages); 3 wins only when
+    downbeat gaps are more often multiples of 3 than of 4, and becomes 6 when most are multiples of 6."""
+    if len(beats) < 8 or len(downbeats) < 4:
+        return 4
+    index = [bisect_left(beats, t - 0.05) for t in downbeats]
+    steps = [b - a for a, b in zip(index, index[1:]) if b > a]
+    if not steps:
+        return 4
+
+    def share(m):
+        return sum(1 for s in steps if s % m == 0) / len(steps)
+    if share(3) <= share(4):
+        return 4
+    return 6 if share(6) >= 0.6 else 3
 
 
 def bar_starts(beats, downbeats, beats_per_bar=4, switch_cost=4.0):
@@ -187,18 +214,27 @@ def clean(beats, downbeats, config):
         beats, report["half_beats_folded"] = fold_double_time(beats)
     if config.get("fill_missed_beats", True):
         beats, report["missed_filled"] = fill_missed(beats)
-    per_bar = int(config.get("beats_per_bar", 4))
+    per_bar = config.get("beats_per_bar", "auto")
+    per_bar = detect_meter(beats, downbeats) if per_bar == "auto" else int(per_bar)
     labels = label_beats(beats, bar_starts(beats, downbeats, per_bar), per_bar)
     report["beats"] = len(labels)
+    report["beats_per_bar"] = per_bar
     return labels, report
 
 
-def color_for(bar, number, colors, beats_per_bar=4):
-    """Cycle of len(colors) beats aligned to bar starts: with 8 colours and 4/4, colour 1 is beat 1
-    of every odd bar and colour 5 beat 1 of every even bar."""
+def cycle_bars(beats_per_bar, setting="auto"):
+    """How many bars one colour cycle spans: two short bars (8 beats in 4/4, 6 in 3/4) or one long
+    bar (6 beats in 6/8), so the cycle is always 6-8 beats and colour 1 always starts a bar."""
+    if setting != "auto":
+        return max(1, int(setting))
+    return 1 if beats_per_bar >= 5 else 2
+
+
+def color_for(bar, number, colors, beats_per_bar=4, bars_per_cycle=2):
+    """Colour of a beat in a cycle of bars_per_cycle bars: colour 1 is beat 1 of the cycle's first
+    bar and every colour recurs exactly one cycle later. Pickup beats (bar 0) end the cycle."""
     if not colors:
         return "Blue"
-    bars_per_cycle = max(1, len(colors) // beats_per_bar)
     return colors[(((bar - 1) % bars_per_cycle) * beats_per_bar + number - 1) % len(colors)]
 
 
