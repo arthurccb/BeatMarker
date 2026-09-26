@@ -15,7 +15,7 @@ def labels(beats=BEATS, downbeats=DOWN, **config):
 
 
 def frames(window, duration, **options):
-    return [f for f, _, _ in placement.marker_frames(labels(), window, duration, **options)]
+    return [f for f, _, _, _ in placement.marker_frames(labels(), window, duration, **options)]
 
 
 class Window(unittest.TestCase):
@@ -88,6 +88,31 @@ class Bars(unittest.TestCase):
         self.assertEqual([(bar, n) for _, bar, n, _ in found], [(0, 3), (0, 4), (1, 1), (1, 2), (1, 3)])
 
 
+class Unsure(unittest.TestCase):
+    def test_steady_and_live_timing_are_sure(self):
+        wobbly = [sum(0.5 + (0.04 if k % 3 == 0 else -0.02) for k in range(i)) for i in range(40)]
+        self.assertEqual(placement.unsure_beats(BEATS), set())
+        self.assertEqual(placement.unsure_beats(wobbly), set())
+
+    def test_ritardando_is_sure(self):
+        slowing = [0.5 * i for i in range(30)] + [14.5 + sum(0.5 * 1.06 ** j for j in range(1, k + 1)) for k in range(1, 10)]
+        self.assertEqual(placement.unsure_beats(slowing), set())
+
+    def test_irregular_stretch_is_unsure(self):
+        messy = [0.0, 0.3, 0.9, 1.1, 1.8, 2.05, 2.8]
+        beats = messy + [3.3 + 0.5 * k for k in range(30)]
+        unsure = placement.unsure_beats(beats)
+        self.assertTrue(set(range(0, 7)) <= unsure)
+        self.assertFalse(unsure & set(range(9, len(beats))))
+
+    def test_marker_carries_the_flag(self):
+        messy = [0.0, 0.3, 0.9, 1.1, 1.8, 2.05, 2.8] + [3.3 + 0.5 * k for k in range(30)]
+        found = placement.clean(messy, [0.0, 3.3], {"fill_missed_beats": False, "remove_doubles": False})[0]
+        placed = placement.marker_frames(found, (0.0, 18.3), 458)
+        self.assertTrue(placed[0][3])
+        self.assertFalse(placed[-1][3])
+
+
 class Meter(unittest.TestCase):
     def test_four_four_with_some_two_beat_bars(self):
         self.assertEqual(placement.detect_meter(BEATS, BEATS[:16:2] + BEATS[16::4]), 4)
@@ -101,12 +126,12 @@ class Meter(unittest.TestCase):
     def test_clean_uses_detected_meter(self):
         found, report = placement.clean(BEATS, BEATS[::6], {"beats_per_bar": "auto"})
         self.assertEqual(report["beats_per_bar"], 6)
-        self.assertEqual([n for _, _, n, _ in found[:7]], [1, 2, 3, 4, 5, 6, 1])
+        self.assertEqual([n for _, _, n, _, _ in found[:7]], [1, 2, 3, 4, 5, 6, 1])
 
 
 class Colors(unittest.TestCase):
     def test_eight_beat_cycle_spans_two_bars(self):
-        cycle = [placement.color_for(bar, n, COLORS) for _, bar, n, _ in labels()[:16]]
+        cycle = [placement.color_for(bar, n, COLORS) for _, bar, n, _, _ in labels()[:16]]
         self.assertEqual(cycle, COLORS + COLORS)
 
     def test_six_beat_bars_cycle_every_bar(self):
@@ -137,7 +162,7 @@ class Frames(unittest.TestCase):
 
     def test_reversed_clip(self):
         placed = placement.marker_frames(labels(), (4.0, 2.0), 50)
-        self.assertEqual([f for f, _, _ in placed], [0, 12, 25, 38])
+        self.assertEqual([f for f, _, _, _ in placed], [0, 12, 25, 38])
         self.assertEqual(placed[0][2], 1)  # 4.0 s starts a bar and plays first when reversed
 
     def test_downbeats_only_and_every_n(self):

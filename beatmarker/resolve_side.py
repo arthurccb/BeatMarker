@@ -13,7 +13,7 @@ ANALYZER = ROOT / "beatmarker" / "analyze.py"
 CONFIG = ROOT / "config.json"
 LOG = ROOT / "last_run.log"
 DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": "auto", "cycle_bars": "auto",
-            "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"],
+            "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"], "unsure_color": "Cocoa",
             "remove_doubles": True, "fold_double_time": True, "fill_missed_beats": True,
             "replace_previous": True, "marker_origin": "clip", "analysis_timeout_seconds": 900}
 
@@ -97,9 +97,13 @@ def mark_item(item, timeline_fps, config, analyses, log):
     added = 0
     per_bar = result["cleanup"]["beats_per_bar"]
     per_cycle = placement.cycle_bars(per_bar, config["cycle_bars"])
-    for frame, bar, beat_number in frames:
+    unsure_color = config.get("unsure_color")
+    for frame, bar, beat_number, unsure in frames:
         color = placement.color_for(bar, beat_number, config["colors"], per_bar, per_cycle)
-        added += bool(item.AddMarker(frame, color, f"Bar {bar} . {beat_number}", f"beat {beat_number} of {per_bar}", 1,
+        note = f"beat {beat_number} of {per_bar}"
+        if unsure and unsure_color:
+            color, note = unsure_color, note + " - unsure: the beat is irregular here"
+        added += bool(item.AddMarker(frame, color, f"Bar {bar} . {beat_number}", note, 1,
                                      f"{placement.MARKER_TAG}:{bar}:{beat_number}"))
     log.append(f"  markers: planned={len(frames)} added={added} removed={removed} first={frames[:4]}")
     bpm = f", {result['bpm']:g} BPM" if result.get("bpm") else ""

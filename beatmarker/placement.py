@@ -204,8 +204,32 @@ def label_beats(beats, starts, beats_per_bar=4):
     return labels
 
 
+def unsure_beats(beats, window=8, tolerance=0.25):
+    """Indexes of beats the tracker was not sure about: next to a gap more than `tolerance` off the
+    steady spacing nearby and unlike the gaps on either side. A live player's +-10% and a gradual
+    ritardando pass; an intro
+    or breakdown without a clear pulse does not. A single sure beat between unsure ones counts as
+    unsure too, so such passages read as one stretch."""
+    n = len(beats)
+    if n < 3:
+        return set()
+    gaps = [b - a for a, b in zip(beats, beats[1:])]
+    main = median(gaps)
+    off = []
+    for i, gap in enumerate(gaps):
+        nearby = [g for g in gaps[max(0, i - window):i + window + 1] if 0.6 * main <= g <= 1.6 * main]
+        spacing = median(nearby) or main
+        neighbours = [gaps[k] for k in (i - 1, i + 1) if 0 <= k < len(gaps)]
+        flow = sum(neighbours) / len(neighbours)  # a ritardando changes gradually: close to its neighbours
+        off.append(abs(gap - spacing) > tolerance * spacing and abs(gap - flow) > 0.5 * tolerance * flow)
+    unsure = {i for i in range(n) if (i > 0 and off[i - 1]) or (i < n - 1 and off[i])}
+    unsure |= {i for i in range(1, n - 1) if i - 1 in unsure and i + 1 in unsure}
+    return unsure
+
+
 def clean(beats, downbeats, config):
-    """Cleaned, labelled beats plus a short report of what the cleanup changed."""
+    """Cleaned beats as [(time, bar, beat_in_bar, index, unsure)] plus a short report of what the
+    cleanup changed."""
     report = {"detected": len(beats)}
     beats = sorted(beats)
     if config.get("remove_doubles", True):
@@ -216,8 +240,11 @@ def clean(beats, downbeats, config):
         beats, report["missed_filled"] = fill_missed(beats)
     per_bar = config.get("beats_per_bar", "auto")
     per_bar = detect_meter(beats, downbeats) if per_bar == "auto" else int(per_bar)
-    labels = label_beats(beats, bar_starts(beats, downbeats, per_bar), per_bar)
+    unsure = unsure_beats(beats)
+    labels = [label + (i in unsure,) for i, label in
+              enumerate(label_beats(beats, bar_starts(beats, downbeats, per_bar), per_bar))]
     report["beats"] = len(labels)
+    report["unsure"] = len(unsure)
     report["beats_per_bar"] = per_bar
     return labels, report
 
@@ -239,7 +266,7 @@ def color_for(bar, number, colors, beats_per_bar=4, bars_per_cycle=2):
 
 
 def marker_frames(labels, window, duration_frames, origin_offset=0, mode="beats", every=1):
-    """Markers for one clip as [(frame, bar, beat_in_bar)].
+    """Markers for one clip as [(frame, bar, beat_in_bar, unsure)].
 
     window: (start_sec, end_sec) of the file used by the clip (end < start for reversed clips).
     duration_frames: clip length on the timeline. origin_offset: frames added to each clip-relative
@@ -252,7 +279,7 @@ def marker_frames(labels, window, duration_frames, origin_offset=0, mode="beats"
         return []
     every = max(1, int(every))
     placed = {}
-    for time, bar, number, index in labels:
+    for time, bar, number, index, unsure in labels:
         if mode == "downbeats" and number != 1:
             continue
         if mode != "downbeats" and index % every:
@@ -263,5 +290,5 @@ def marker_frames(labels, window, duration_frames, origin_offset=0, mode="beats"
             continue
         frame = max(frame, 0) + origin_offset
         if frame not in placed or number == 1:
-            placed[frame] = (frame, bar, number)
+            placed[frame] = (frame, bar, number, unsure)
     return [placed[f] for f in sorted(placed)]

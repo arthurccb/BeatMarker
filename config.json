@@ -4,6 +4,7 @@
   "beats_per_bar": "auto",
   "cycle_bars": "auto",
   "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"],
+  "unsure_color": "Cocoa",
   "remove_doubles": true,
   "fold_double_time": true,
   "fill_missed_beats": true,
