@@ -7,6 +7,15 @@ from beatmarker import placement  # noqa: E402
 
 BEATS = [i * 0.5 for i in range(40)]  # 120 BPM, 20 s
 DOWN = BEATS[::4]
+COLORS = ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"]
+
+
+def labels(beats=BEATS, downbeats=DOWN, **config):
+    return placement.clean(beats, downbeats, config)[0]
+
+
+def frames(window, duration, **options):
+    return [f for f, _, _ in placement.marker_frames(labels(), window, duration, **options)]
 
 
 class Window(unittest.TestCase):
@@ -18,39 +27,87 @@ class Window(unittest.TestCase):
         self.assertIsNone(placement.source_window([("a", None, 3.0), ("b", 30.0, 40.0)], 20.0))
 
 
+class Cleanup(unittest.TestCase):
+    def test_double_hit_is_removed(self):
+        beats, removed = placement.remove_doubles(BEATS[:10] + [5.08] + BEATS[10:])
+        self.assertEqual((beats, removed), (BEATS, 1))
+
+    def test_double_hit_keeps_the_one_on_the_grid(self):
+        beats, _ = placement.remove_doubles(BEATS[:10] + [4.92] + BEATS[10:])
+        self.assertIn(5.0, beats)
+        self.assertNotIn(4.92, beats)
+
+    def test_half_beat_stretch_is_folded(self):
+        halves = [10.0 + k * 0.25 for k in range(20)]  # 10.0 .. 14.75 counted twice as fast
+        beats = [t for t in BEATS if t < 10] + halves + [t for t in BEATS if t >= 15]
+        folded, dropped = placement.fold_double_time(beats)
+        self.assertEqual(folded, BEATS)
+        self.assertEqual(dropped, 10)
+
+    def test_half_beat_stretch_with_a_skipped_half(self):
+        halves = [10.0 + k * 0.25 for k in range(20) if k != 9]  # 12.25 missing
+        beats = [t for t in BEATS if t < 10] + halves + [t for t in BEATS if t >= 15]
+        folded, _ = placement.fold_double_time(beats)
+        self.assertEqual(folded, BEATS)
+
+    def test_missed_beat_is_filled(self):
+        beats, added = placement.fill_missed([t for t in BEATS if t != 7.0])
+        self.assertEqual((beats, added), (BEATS, 1))
+
+    def test_steady_tempo_is_left_alone(self):
+        self.assertEqual(labels(), labels(remove_doubles=False, fold_double_time=False, fill_missed_beats=False))
+
+
+class Bars(unittest.TestCase):
+    def test_every_other_beat_marked_still_gives_4_beat_bars(self):
+        downbeats = BEATS[:16:2] + BEATS[16::4]  # tracker hears 2-beat bars for the first 8 s
+        starts = placement.bar_starts(BEATS, downbeats)
+        self.assertEqual([i for i, s in enumerate(starts) if s], list(range(0, 40, 4)))
+
+    def test_stray_downbeat_does_not_shift_the_count(self):
+        starts = placement.bar_starts(BEATS, DOWN + [BEATS[21]])
+        self.assertEqual([i for i, s in enumerate(starts) if s], list(range(0, 40, 4)))
+
+    def test_lasting_shift_is_followed(self):
+        downbeats = BEATS[0:20:4] + BEATS[22::4]  # a 2-beat bar at 10 s, then the count moves
+        starts = [i for i, s in enumerate(placement.bar_starts(BEATS, downbeats)) if s]
+        self.assertEqual(starts, [0, 4, 8, 12, 16, 22, 26, 30, 34, 38])
+
+    def test_pickup_beats_before_first_bar(self):
+        found = placement.label_beats([0.0, 0.5, 1.0, 1.5, 2.0], [False, False, True, False, False])
+        self.assertEqual([(bar, n) for _, bar, n, _ in found], [(0, 3), (0, 4), (1, 1), (1, 2), (1, 3)])
+
+
+class Colors(unittest.TestCase):
+    def test_eight_beat_cycle_spans_two_bars(self):
+        cycle = [placement.color_for(bar, n, COLORS) for _, bar, n, _ in labels()[:16]]
+        self.assertEqual(cycle, COLORS + COLORS)
+
+    def test_pickup_beats_continue_the_cycle(self):
+        self.assertEqual(placement.color_for(0, 4, COLORS), "Cream")
+
+
 class Frames(unittest.TestCase):
     def test_untrimmed_clip_at_25fps(self):
-        frames = placement.marker_frames(BEATS, DOWN, (0.0, 20.0), 500)
-        self.assertEqual([f for f, _, _ in frames[:5]], [0, 12, 25, 38, 50])  # 12.5 rounds to even
-        self.assertEqual([(n, d) for _, n, d in frames[:5]], [(1, True), (2, False), (3, False), (4, False), (1, True)])
+        self.assertEqual(frames((0.0, 20.0), 500)[:5], [0, 12, 25, 38, 50])  # 12.5 rounds to even
 
     def test_trimmed_clip_starts_counting_at_its_first_frame(self):
-        frames = placement.marker_frames(BEATS, DOWN, (2.0, 4.0), 50)
-        self.assertEqual([f for f, _, _ in frames], [0, 12, 25, 38])
+        self.assertEqual(frames((2.0, 4.0), 50), [0, 12, 25, 38])
 
     def test_origin_offset_is_added(self):
-        frames = placement.marker_frames(BEATS, DOWN, (2.0, 4.0), 50, origin_offset=50)
-        self.assertEqual(frames[0][0], 50)
+        self.assertEqual(frames((2.0, 4.0), 50, origin_offset=50)[0], 50)
 
     def test_double_speed_clip_packs_beats_closer(self):
-        frames = placement.marker_frames(BEATS, DOWN, (0.0, 4.0), 50)  # 4 s of source in 2 s
-        self.assertEqual([f for f, _, _ in frames], [0, 6, 12, 19, 25, 31, 38, 44])
+        self.assertEqual(frames((0.0, 4.0), 50), [0, 6, 12, 19, 25, 31, 38, 44])
 
     def test_reversed_clip(self):
-        frames = placement.marker_frames(BEATS, DOWN, (4.0, 2.0), 50)
-        self.assertEqual([f for f, _, _ in frames], [0, 12, 25, 38])
-        self.assertTrue(frames[0][2])  # 4.0 s is a downbeat and plays first when reversed
+        placed = placement.marker_frames(labels(), (4.0, 2.0), 50)
+        self.assertEqual([f for f, _, _ in placed], [0, 12, 25, 38])
+        self.assertEqual(placed[0][2], 1)  # 4.0 s starts a bar and plays first when reversed
 
     def test_downbeats_only_and_every_n(self):
-        down = placement.marker_frames(BEATS, DOWN, (0.0, 20.0), 500, mode="downbeats")
-        self.assertTrue(all(d for _, _, d in down))
-        self.assertEqual(len(down), 10)
-        halves = placement.marker_frames(BEATS, DOWN, (0.0, 20.0), 500, every=2)
-        self.assertEqual(len(halves), 20)
-
-    def test_pickup_beats_before_first_downbeat(self):
-        labels = placement.beat_labels([0.0, 0.5, 1.0, 1.5, 2.0], [1.0])
-        self.assertEqual([n for _, n, _, _ in labels], [3, 4, 1, 2, 3])
+        self.assertEqual(len(frames((0.0, 20.0), 500, mode="downbeats")), 10)
+        self.assertEqual(len(frames((0.0, 20.0), 500, every=2)), 20)
 
 
 if __name__ == "__main__":

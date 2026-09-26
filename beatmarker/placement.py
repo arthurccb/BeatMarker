@@ -1,7 +1,23 @@
-"""Pure logic: turn beat times in a media file into clip-marker frames. No Resolve calls, no numpy
-(this runs inside Resolve's own Python)."""
+"""Pure logic: clean up detected beats, build a steady bar grid and turn it into clip-marker frames.
+No Resolve calls, no numpy (this runs inside Resolve's own Python)."""
+
+from bisect import bisect_left
 
 MARKER_TAG = "beatmarker"
+
+
+def median(values):
+    ordered = sorted(values)
+    if not ordered:
+        return 0.0
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def local_gap(beats, index, window=8, skip=None):
+    """Typical beat spacing around gap `index` (gap i runs from beats[i] to beats[i + 1])."""
+    low, high = max(0, index - window), min(len(beats) - 1, index + window + 1)
+    return median([beats[i + 1] - beats[i] for i in range(low, high) if i != skip])
 
 
 def source_window(candidates, file_duration, tolerance=0.05):
@@ -18,42 +34,190 @@ def source_window(candidates, file_duration, tolerance=0.05):
     return None
 
 
-def beat_labels(beats, downbeats, tolerance=0.03):
-    """For each beat: (time, number within its bar, is downbeat). Beats before the first downbeat
-    are numbered backwards from it so the count stays musical."""
-    down_index = [i for i, t in enumerate(beats) if any(abs(t - d) <= tolerance for d in downbeats)]
-    labels = []
-    last_down = None
-    first_down = down_index[0] if down_index else 0
-    down_set = set(down_index)
-    for i, t in enumerate(beats):
-        if i in down_set:
-            last_down = i
-        if last_down is None:
-            bar_length = (down_index[1] - down_index[0]) if len(down_index) > 1 else 4
-            number = (i - first_down) % bar_length + 1
+def remove_doubles(beats, ratio=0.4, window=8):
+    """Drop the extra hit when the tracker reports one beat twice (a gap far below the local spacing).
+    Of the pair, the one that fits the neighbouring beats worse goes."""
+    beats = list(beats)
+    removed = 0
+    i = 0
+    while i < len(beats) - 1:
+        spacing = local_gap(beats, i, window, skip=i)
+        if spacing and beats[i + 1] - beats[i] < ratio * spacing:
+            before = beats[i - 1] if i > 0 else None
+            after = beats[i + 2] if i + 2 < len(beats) else None
+
+            def misfit(t):
+                return ((abs(t - before - spacing) if before is not None else 0)
+                        + (abs(after - t - spacing) if after is not None else 0))
+            del beats[i if misfit(beats[i]) > misfit(beats[i + 1]) else i + 1]
+            removed += 1
+            i = max(i - 1, 0)
+            continue
+        i += 1
+    return beats, removed
+
+
+def fold_double_time(beats, min_run=8, merge_gap=2):
+    """Where the tracker counts half-beats for a while (gaps about half the usual spacing), walk the
+    stretch at the normal spacing and keep only the beats on that grid. Short interruptions inside
+    the stretch (a skipped half-beat) are bridged; beats missing on the grid are added later by
+    fill_missed."""
+    if len(beats) < 3:
+        return list(beats), 0
+    gaps = [b - a for a, b in zip(beats, beats[1:])]
+    main = median(gaps)
+    half = [0.35 * main <= g <= 0.65 * main for g in gaps]
+    runs, i = [], 0
+    while i < len(half):
+        if half[i]:
+            end = i
+            while end < len(half) and half[end]:
+                end += 1
+            if runs and i - runs[-1][1] <= merge_gap:
+                runs[-1] = (runs[-1][0], end, runs[-1][2] + end - i)
+            else:
+                runs.append((i, end, end - i))
+            i = end
         else:
-            number = i - last_down + 1
-        labels.append((t, number, i in down_set, i - first_down))
+            i += 1
+    drop = set()
+    for first, end, count in runs:  # gaps first..end-1 are (mostly) half-beats; beats first..end inside
+        if count < min_run:
+            continue
+        nearby = [g for k, g in enumerate(gaps[max(0, first - 24):end + 24], max(0, first - 24))
+                  if not half[k] and 0.8 * main <= g <= 1.25 * main]
+        spacing = median(nearby) or main
+        inside = list(range(first + 1, end + 1))
+        kept, last = set(), beats[first]
+        while True:
+            expected = last + spacing
+            if expected > beats[end] + 0.3 * spacing:
+                break
+            nearest = min(inside, key=lambda k: abs(beats[k] - expected))
+            if abs(beats[nearest] - expected) <= 0.3 * spacing:
+                kept.add(nearest)
+                last = beats[nearest]
+            else:
+                last = expected
+        drop.update(k for k in inside if k not in kept)
+    return [t for k, t in enumerate(beats) if k not in drop], len(drop)
+
+
+def fill_missed(beats, window=8, max_missing=3, tolerance=0.2):
+    """Insert beats where the tracker skipped one or a few (a gap of almost exactly 2-4 beats)."""
+    filled = list(beats)
+    added = 0
+    for i in range(len(beats) - 1):
+        spacing = local_gap(beats, i, window, skip=i)
+        if not spacing:
+            continue
+        ratio = (beats[i + 1] - beats[i]) / spacing
+        steps = round(ratio)
+        if 2 <= steps <= max_missing + 1 and abs(ratio - steps) <= tolerance:
+            step = (beats[i + 1] - beats[i]) / steps
+            filled.extend(round(beats[i] + step * k, 4) for k in range(1, steps))
+            added += steps - 1
+    return sorted(filled), added
+
+
+def bar_starts(beats, downbeats, beats_per_bar=4, switch_cost=4.0):
+    """Which beats start a bar, on a steady grid of `beats_per_bar`.
+
+    Detected downbeats are evidence, not orders: the count keeps one position in the bar and only
+    shifts it when enough downbeats disagree in a row (a Viterbi path whose every shift costs
+    `switch_cost`). So a stretch where the tracker marked every other beat, or a few stray
+    downbeats, cannot turn the bars into 2-beat bars."""
+    n = len(beats)
+    if not n:
+        return []
+    spacing = median([b - a for a, b in zip(beats, beats[1:])]) or 0.5
+    votes = [False] * n
+    for t in downbeats:
+        j = bisect_left(beats, t)
+        nearest = min((k for k in (j - 1, j) if 0 <= k < n), key=lambda k: abs(beats[k] - t))
+        if abs(beats[nearest] - t) <= 0.35 * spacing:
+            votes[nearest] = True
+
+    def score(i, phase):
+        on_grid = i % beats_per_bar == phase
+        if votes[i]:
+            return 1.0 if on_grid else -0.5
+        return -0.5 if on_grid else 0.0
+    phases = range(beats_per_bar)
+    best = [score(0, p) for p in phases]
+    back = []
+    for i in range(1, n):
+        stay_or_switch = [max(phases, key=lambda q: best[q] - (0 if q == p else switch_cost)) for p in phases]
+        back.append(stay_or_switch)
+        best = [best[q] - (0 if q == p else switch_cost) + score(i, p) for p, q in zip(phases, stay_or_switch)]
+    phase = max(phases, key=lambda p: best[p])
+    path = [phase]
+    for step in reversed(back):
+        phase = step[phase]
+        path.append(phase)
+    path.reverse()
+    return [i % beats_per_bar == path[i] for i in range(n)]
+
+
+def label_beats(beats, starts, beats_per_bar=4):
+    """[(time, bar, beat_in_bar, index)]. Bar 1 starts at the first bar start; index counts beats
+    from there. Pickup beats before it belong to bar 0 and are numbered backwards from it."""
+    first = starts.index(True) if True in starts else 0
+    labels = []
+    bar, number = 0, 0
+    for i, t in enumerate(beats):
+        if i < first:
+            labels.append((t, 0, (i - first) % beats_per_bar + 1, i - first))
+            continue
+        if starts[i] or i == first:
+            bar, number = bar + 1, 1
+        else:
+            number += 1
+        labels.append((t, bar, number, i - first))
     return labels
 
 
-def marker_frames(beats, downbeats, window, duration_frames, origin_offset=0, mode="beats", every=1):
-    """Markers for one clip as [(frame, number_in_bar, is_downbeat)].
+def clean(beats, downbeats, config):
+    """Cleaned, labelled beats plus a short report of what the cleanup changed."""
+    report = {"detected": len(beats)}
+    beats = sorted(beats)
+    if config.get("remove_doubles", True):
+        beats, report["doubles_removed"] = remove_doubles(beats)
+    if config.get("fold_double_time", True):
+        beats, report["half_beats_folded"] = fold_double_time(beats)
+    if config.get("fill_missed_beats", True):
+        beats, report["missed_filled"] = fill_missed(beats)
+    per_bar = int(config.get("beats_per_bar", 4))
+    labels = label_beats(beats, bar_starts(beats, downbeats, per_bar), per_bar)
+    report["beats"] = len(labels)
+    return labels, report
+
+
+def color_for(bar, number, colors, beats_per_bar=4):
+    """Cycle of len(colors) beats aligned to bar starts: with 8 colours and 4/4, colour 1 is beat 1
+    of every odd bar and colour 5 beat 1 of every even bar."""
+    if not colors:
+        return "Blue"
+    bars_per_cycle = max(1, len(colors) // beats_per_bar)
+    return colors[(((bar - 1) % bars_per_cycle) * beats_per_bar + number - 1) % len(colors)]
+
+
+def marker_frames(labels, window, duration_frames, origin_offset=0, mode="beats", every=1):
+    """Markers for one clip as [(frame, bar, beat_in_bar)].
 
     window: (start_sec, end_sec) of the file used by the clip (end < start for reversed clips).
     duration_frames: clip length on the timeline. origin_offset: frames added to each clip-relative
     position (0 when marker frames count from the clip's first visible frame).
-    mode: "beats" (all beats, downbeats flagged), "downbeats" (bar starts only).
-    every: keep every Nth beat, counted from the first downbeat of the song."""
+    mode: "beats" (all beats) or "downbeats" (bar starts only).
+    every: keep every Nth beat, counted from the first bar start of the song."""
     start, end = window
     span = end - start
     if span == 0 or duration_frames <= 0:
         return []
     every = max(1, int(every))
     placed = {}
-    for time, number, is_down, index in beat_labels(beats, downbeats):
-        if mode == "downbeats" and not is_down:
+    for time, bar, number, index in labels:
+        if mode == "downbeats" and number != 1:
             continue
         if mode != "downbeats" and index % every:
             continue
@@ -62,6 +226,6 @@ def marker_frames(beats, downbeats, window, duration_frames, origin_offset=0, mo
         if position < -0.5 or frame >= duration_frames:
             continue
         frame = max(frame, 0) + origin_offset
-        if frame not in placed or is_down:
-            placed[frame] = (frame, number, is_down)
+        if frame not in placed or number == 1:
+            placed[frame] = (frame, bar, number)
     return [placed[f] for f in sorted(placed)]

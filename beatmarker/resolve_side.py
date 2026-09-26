@@ -12,7 +12,9 @@ ANALYZER_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 ANALYZER = ROOT / "beatmarker" / "analyze.py"
 CONFIG = ROOT / "config.json"
 LOG = ROOT / "last_run.log"
-DEFAULTS = {"mode": "beats", "every": 1, "beat_color": "Blue", "downbeat_color": "Red",
+DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": 4,
+            "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"],
+            "remove_doubles": True, "fold_double_time": True, "fill_missed_beats": True,
             "replace_previous": True, "marker_origin": "clip", "analysis_timeout_seconds": 900}
 
 
@@ -76,25 +78,28 @@ def mark_item(item, timeline_fps, config, analyses, log):
     if not path or not os.path.isfile(path):
         return f"{name}: skipped - no media file behind this clip (compound, Fusion or generated clip?)."
     if path not in analyses:
-        analyses[path] = analyze(path, config["analysis_timeout_seconds"])
+        result = analyze(path, config["analysis_timeout_seconds"])
+        result["labels"], result["cleanup"] = placement.clean(result["beats"], result["downbeats"], config)
+        analyses[path] = result
     result = analyses[path]
     options = candidates(item, pool_item, timeline_fps)
     window = placement.source_window(options, result["duration"])
-    log.append(f"{name}: file={path} duration={result['duration']} bpm={result['bpm']} cached={result['cached']}")
+    log.append(f"{name}: file={path} duration={result['duration']} bpm={result['bpm']} cached={result['cached']} "
+               f"cleanup={result['cleanup']}")
     log.append(f"  start={item.GetStart(True)} dur={item.GetDuration(True)} left={item.GetLeftOffset(True)} "
                f"speed={item.GetSpeed()} candidates={options} chosen={window}")
     if not window:
         return f"{name}: skipped - could not work out which part of the file this clip plays (see last_run.log)."
     offset = int(round(number(item.GetLeftOffset(True)) or 0)) if config["marker_origin"] == "source" else 0
-    frames = placement.marker_frames(result["beats"], result["downbeats"], window[1:],
-                                     int(round(number(item.GetDuration(True)) or 0)), offset,
-                                     config["mode"], config["every"])
+    frames = placement.marker_frames(result["labels"], window[1:], int(round(number(item.GetDuration(True)) or 0)),
+                                     offset, config["mode"], config["every"])
     removed = remove_previous(item) if config["replace_previous"] else 0
     added = 0
-    for frame, beat_number, is_down in frames:
-        color = config["downbeat_color"] if is_down else config["beat_color"]
-        label = "Downbeat" if is_down else f"Beat {beat_number}"
-        added += bool(item.AddMarker(frame, color, label, "", 1, f"{placement.MARKER_TAG}:{beat_number}"))
+    per_bar = int(config["beats_per_bar"])
+    for frame, bar, beat_number in frames:
+        color = placement.color_for(bar, beat_number, config["colors"], per_bar)
+        added += bool(item.AddMarker(frame, color, f"Bar {bar} . {beat_number}", f"beat {beat_number} of {per_bar}", 1,
+                                     f"{placement.MARKER_TAG}:{bar}:{beat_number}"))
     log.append(f"  markers: planned={len(frames)} added={added} removed={removed} first={frames[:4]}")
     bpm = f", {result['bpm']:g} BPM" if result.get("bpm") else ""
     return f"{name}: {added} markers{bpm} (range from {window[0]})."
