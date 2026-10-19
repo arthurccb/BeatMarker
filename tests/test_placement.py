@@ -198,8 +198,14 @@ class Frames(unittest.TestCase):
         self.assertEqual(placed[:3], [0, 11, 22])
         self.assertLess(placed[-1], 4660)
 
+    def test_trimmed_clip_matches_untrimmed(self):
+        # Resolve reports clip lengths with fractions of a frame; 24 fps, trimmed by 1.4 s
+        whole = frames((0.0, 20.0), 480.0, from_file_start=True)
+        trimmed = frames((1.4, 20.0), 446.4, from_file_start=True)
+        self.assertEqual(trimmed, [f for f in whole if f >= 34])
+
     def test_trimmed_and_faster_clip(self):
-        self.assertEqual(frames((2.0, 4.0), 25, from_file_start=True), [25, 31, 37, 44])  # 6.25 and 12.5 round to even
+        self.assertEqual(frames((2.0, 4.0), 25, from_file_start=True), [25, 31, 38, 44])
 
     def test_double_speed_clip_packs_beats_closer(self):
         self.assertEqual(frames((0.0, 4.0), 50), [0, 6, 12, 19, 25, 31, 38, 44])

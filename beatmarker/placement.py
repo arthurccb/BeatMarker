@@ -360,7 +360,7 @@ def marker_frames(labels, window, duration_frames, from_file_start=False, mode="
     span = end - start
     if span == 0 or duration_frames <= 0:
         return []
-    origin = int(round(min(start, end) / abs(span) * duration_frames)) if from_file_start else 0
+    origin = min(start, end) / abs(span) * duration_frames if from_file_start else 0.0
     every = max(1, int(every))
     placed = {}
     for time, bar, number, index, unsure in labels:
@@ -369,10 +369,9 @@ def marker_frames(labels, window, duration_frames, from_file_start=False, mode="
         if mode != "downbeats" and index % every:
             continue
         position = (time - start) / span * duration_frames
-        frame = int(round(position))
-        if position < -0.5 or frame >= duration_frames:
+        if position < -0.5 or int(round(position)) >= duration_frames:
             continue
-        frame = max(frame, 0) + origin
+        frame = max(int(round(position + origin)), int(round(origin)))  # round once, so trimmed and untrimmed agree
         if frame not in placed or number == 1:
             placed[frame] = (frame, bar, number, unsure)
     return [placed[f] for f in sorted(placed)]
