@@ -346,21 +346,21 @@ def color_for(bar, number, colors, beats_per_bar=4, bars_per_cycle=2):
     return colors[(((bar - 1) % bars_per_cycle) * beats_per_bar + number - 1) % len(colors)]
 
 
-def marker_frames(labels, window, duration_frames, source_fps=None, mode="beats", every=1):
+def marker_frames(labels, window, duration_frames, from_file_start=False, mode="beats", every=1):
     """Markers for one clip as [(frame, bar, beat_in_bar, unsure)].
 
     window: (start_sec, end_sec) of the file used by the clip (end < start for reversed clips).
-    source_fps: when given, frames count source-media frames from the file's first frame, which is
-    how Resolve stores clip markers (they stay on the same audio when the clip is trimmed or
-    retimed). Without it, frames count from the clip's first visible frame over duration_frames,
-    the clip's length on the timeline.
+    duration_frames: clip length on the timeline; it sets the clip's frame scale, so speed changes
+    are included. from_file_start: count frames from the start of the file instead of the clip's
+    first visible frame (still in the clip's own, speed-adjusted frames). Resolve stores clip
+    markers that way, so they stay on the same audio when the clip is trimmed.
     mode: "beats" (all beats) or "downbeats" (bar starts only).
     every: keep every Nth beat, counted from the first bar start of the song."""
     start, end = window
     span = end - start
     if span == 0 or duration_frames <= 0:
         return []
-    low, high = min(start, end), max(start, end)
+    origin = int(round(min(start, end) / abs(span) * duration_frames)) if from_file_start else 0
     every = max(1, int(every))
     placed = {}
     for time, bar, number, index, unsure in labels:
@@ -368,16 +368,11 @@ def marker_frames(labels, window, duration_frames, source_fps=None, mode="beats"
             continue
         if mode != "downbeats" and index % every:
             continue
-        if source_fps:
-            if not low <= time < high:
-                continue
-            frame = int(round(time * source_fps))
-        else:
-            position = (time - start) / span * duration_frames
-            frame = int(round(position))
-            if position < -0.5 or frame >= duration_frames:
-                continue
-            frame = max(frame, 0)
+        position = (time - start) / span * duration_frames
+        frame = int(round(position))
+        if position < -0.5 or frame >= duration_frames:
+            continue
+        frame = max(frame, 0) + origin
         if frame not in placed or number == 1:
             placed[frame] = (frame, bar, number, unsure)
     return [placed[f] for f in sorted(placed)]

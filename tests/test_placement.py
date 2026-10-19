@@ -190,11 +190,16 @@ class Frames(unittest.TestCase):
     def test_trimmed_clip_starts_counting_at_its_first_frame(self):
         self.assertEqual(frames((2.0, 4.0), 50), [0, 12, 25, 38])
 
-    def test_source_frames_count_from_the_start_of_the_file(self):
-        self.assertEqual(frames((2.0, 4.0), 50, source_fps=25), [50, 62, 75, 88])
+    def test_trimmed_clip_counts_from_the_start_of_the_file(self):
+        self.assertEqual(frames((2.0, 4.0), 50, from_file_start=True), [50, 62, 75, 88])
 
-    def test_source_frames_ignore_speed(self):
-        self.assertEqual(frames((0.0, 4.0), 50, source_fps=25), frames((0.0, 4.0), 100, source_fps=25))
+    def test_faster_clip_counts_in_its_own_frames(self):  # 110%: 213.58 s of file in 4660 frames at 24 fps
+        placed = frames((0.0, 213.58), 4660, from_file_start=True)
+        self.assertEqual(placed[:3], [0, 11, 22])
+        self.assertLess(placed[-1], 4660)
+
+    def test_trimmed_and_faster_clip(self):
+        self.assertEqual(frames((2.0, 4.0), 25, from_file_start=True), [25, 31, 37, 44])  # 6.25 and 12.5 round to even
 
     def test_double_speed_clip_packs_beats_closer(self):
         self.assertEqual(frames((0.0, 4.0), 50), [0, 6, 12, 19, 25, 31, 38, 44])

@@ -90,9 +90,8 @@ def mark_item(item, timeline_fps, config, analyses, log):
                f"speed={item.GetSpeed()} candidates={options} chosen={window}")
     if not window:
         return f"{name}: skipped - could not work out which part of the file this clip plays (see last_run.log)."
-    source_fps = (number(pool_item.GetClipProperty("FPS")) or timeline_fps) if config["marker_origin"] == "source" else None
     frames = placement.marker_frames(result["labels"], window[1:], int(round(number(item.GetDuration(True)) or 0)),
-                                     source_fps, config["mode"], config["every"])
+                                     config["marker_origin"] == "source", config["mode"], config["every"])
     removed = remove_previous(item) if config["replace_previous"] else 0
     added = 0
     per_bar = result["cleanup"]["beats_per_bar"]
