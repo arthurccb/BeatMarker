@@ -15,7 +15,7 @@ LOG = ROOT / "last_run.log"
 DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": "auto", "cycle_bars": "auto",
             "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"], "unsure_color": "Cocoa",
             "remove_doubles": True, "fold_double_time": True, "fill_missed_beats": True,
-            "replace_previous": True, "marker_origin": "clip", "analysis_timeout_seconds": 900}
+            "grid": "auto", "replace_previous": True, "marker_origin": "clip", "analysis_timeout_seconds": 900}
 
 
 def load_config():
@@ -106,8 +106,10 @@ def mark_item(item, timeline_fps, config, analyses, log):
         added += bool(item.AddMarker(frame, color, f"Bar {bar} . {beat_number}", note, 1,
                                      f"{placement.MARKER_TAG}:{bar}:{beat_number}"))
     log.append(f"  markers: planned={len(frames)} added={added} removed={removed} first={frames[:4]}")
-    bpm = f", {result['bpm']:g} BPM" if result.get("bpm") else ""
-    return f"{name}: {added} markers{bpm}, {per_bar} beats per bar."
+    bpm = result["cleanup"].get("bpm") or result.get("bpm")
+    bpm = f", {bpm:g} BPM" if bpm else ""
+    grid = " (steady grid)" if result["cleanup"].get("grid") == "steady" else ""
+    return f"{name}: {added} markers{bpm}{grid}, {per_bar} beats per bar."
 
 
 def mark_selected(resolve):

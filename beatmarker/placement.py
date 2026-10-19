@@ -4,6 +4,8 @@ No Resolve calls, no numpy (this runs inside Resolve's own Python)."""
 from bisect import bisect_left
 
 MARKER_TAG = "beatmarker"
+GRID_MIN_SHARE = 0.6   # grid "auto": steady when this share of beats sits on one constant tempo
+GRID_MAX_RMS = 0.018   # ...and they sit on it this tightly (seconds; the tracker's 20 ms raster alone gives ~10 ms)
 
 
 def median(values):
@@ -227,6 +229,69 @@ def unsure_beats(beats, window=8, tolerance=0.25):
     return unsure
 
 
+def fit_grid(beats, tolerance=0.04):
+    """The constant tempo grid most beats sit on, as {"period", "phase", "share", "rms"}: share is the
+    fraction of beats within `tolerance` seconds of the grid, rms their spread (seconds).
+
+    The tracker reports beats on a 20 ms raster and drifts where the music has no clear pulse; most
+    electronic music runs at one exact tempo, so a grid fitted through all beats is far more precise
+    than any single beat. The period is searched within 4% of the median spacing, then refined by a
+    least-squares fit through the beats on the grid."""
+    import math
+    if len(beats) < 16:
+        return None
+    rough = median([b - a for a, b in zip(beats, beats[1:])])
+    if rough <= 0:
+        return None
+    best = None
+    for k in range(-80, 81):
+        period = rough * (1 + k * 0.0005)
+        x = sum(math.cos(2 * math.pi * t / period) for t in beats)
+        y = sum(math.sin(2 * math.pi * t / period) for t in beats)
+        strength = math.hypot(x, y)
+        if best is None or strength > best[0]:
+            best = (strength, period, math.atan2(y, x) / (2 * math.pi) * period)
+    _, period, phase = best
+    on = []
+    for _ in range(4):
+        on = []
+        for t in beats:
+            n = round((t - phase) / period)
+            if abs(t - phase - n * period) <= tolerance:
+                on.append((n, t))
+        if len(on) < 8:
+            return None
+        mean_n = sum(n for n, _ in on) / len(on)
+        mean_t = sum(t for _, t in on) / len(on)
+        spread = sum((n - mean_n) ** 2 for n, _ in on)
+        if not spread:
+            return None
+        period = sum((n - mean_n) * (t - mean_t) for n, t in on) / spread
+        phase = mean_t - period * mean_n
+    rms = math.sqrt(sum((t - phase - n * period) ** 2 for n, t in on) / len(on))
+    return {"period": period, "phase": phase, "share": len(on) / len(beats), "rms": rms}
+
+
+def steady_beats(grid, start, end):
+    """Grid beat times from `start` to `end` (seconds)."""
+    import math
+    period, phase = grid["period"], grid["phase"]
+    first, last = math.ceil((start - phase) / period), math.floor((end - phase) / period)
+    return [round(phase + n * period, 5) for n in range(first, last + 1)]
+
+
+def unsupported_beats(grid_beats, detected, tolerance=0.04):
+    """Indexes of grid beats the tracker did not hear for at least two beats in a row: a stretch where
+    the steady grid is extrapolated rather than confirmed, worth checking by ear."""
+    detected = sorted(detected)
+    alone = []
+    for t in grid_beats:
+        j = bisect_left(detected, t)
+        alone.append(not any(abs(detected[k] - t) <= tolerance for k in (j - 1, j) if 0 <= k < len(detected)))
+    n = len(grid_beats)
+    return {i for i in range(n) if alone[i] and ((i > 0 and alone[i - 1]) or (i < n - 1 and alone[i + 1]))}
+
+
 def clean(beats, downbeats, config):
     """Cleaned beats as [(time, bar, beat_in_bar, index, unsure)] plus a short report of what the
     cleanup changed."""
@@ -238,9 +303,25 @@ def clean(beats, downbeats, config):
         beats, report["half_beats_folded"] = fold_double_time(beats)
     if config.get("fill_missed_beats", True):
         beats, report["missed_filled"] = fill_missed(beats)
+    grid_mode = config.get("grid", "auto")
+    grid = fit_grid(beats) if grid_mode in ("auto", "steady") else None
+    steady = bool(grid) and (grid_mode == "steady" or (grid["share"] >= GRID_MIN_SHARE and grid["rms"] <= GRID_MAX_RMS))
+    if grid:
+        report["grid_fit"] = {"bpm": round(60 / grid["period"], 3), "share": round(grid["share"], 2),
+                              "rms_ms": round(grid["rms"] * 1000, 1)}
+    if steady:
+        detected = beats
+        beats = steady_beats(grid, detected[0] - grid["period"] / 2, detected[-1] + grid["period"] / 2)
+        unsure = unsupported_beats(beats, detected)
+        report["grid"] = "steady"
+        report["bpm"] = round(60 / grid["period"], 3)
+    else:
+        unsure = unsure_beats(beats)
+        report["grid"] = "follow"
+        spacing = median([b - a for a, b in zip(beats, beats[1:])])
+        report["bpm"] = round(60 / spacing, 2) if spacing else None
     per_bar = config.get("beats_per_bar", "auto")
     per_bar = detect_meter(beats, downbeats) if per_bar == "auto" else int(per_bar)
-    unsure = unsure_beats(beats)
     labels = [label + (i in unsure,) for i, label in
               enumerate(label_beats(beats, bar_starts(beats, downbeats, per_bar), per_bar))]
     report["beats"] = len(labels)

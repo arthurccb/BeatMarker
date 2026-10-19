@@ -26,6 +26,7 @@ Resolve's scripting API has no beat detection of its own (checked against the 21
 | `remove_doubles` | drop a beat reported twice a few frames apart |
 | `fold_double_time` | where the tracker counts half-beats for a while, keep only the beats on the song's normal spacing. Turn off for songs that really double their tempo |
 | `fill_missed_beats` | add beats where the tracker skipped one to three, or counted every other beat for a stretch |
+| `grid` | `"auto"`, `"steady"` or `"follow"`: see "Steady grid" below |
 | `replace_previous` | remove this tool's earlier markers first |
 | `marker_origin` | `"clip"` or `"source"`: see "Open questions" |
 
@@ -40,7 +41,16 @@ also makes small mistakes. After analysis (cleanup settings apply without re-ana
 
 6. **Unsure beats**: a beat next to a gap that is more than 25% off the steady spacing nearby *and* unlike the gaps on either side is marked in `unsure_color`. A live player's timing and a gradual ritardando pass this check; a pulse-less intro does not.
 
-`last_run.log` lists what the cleanup changed per song.
+## Steady grid
+The tracker reports beats on a 20 ms raster and loses the pulse in breakdowns, polyrhythms or sparse
+intros. Most electronic music runs at one exact tempo, so with `grid` `"auto"` the script fits one
+constant tempo through all detected beats, the way DJ software builds a beatgrid. If at least 60% of
+the beats sit on it within 40 ms, the markers follow that grid: exact to the millisecond, and
+unbroken through passages the tracker lost. Grid beats the tracker didn't hear for two or more beats
+in a row are marked unsure. Songs that drift or change tempo (live playing, ritardandos) keep the
+cleaned, detected beats as before. `"steady"` forces the grid and `"follow"` turns it off.
+
+`last_run.log` lists what the cleanup changed per song, including `grid_fit` (fitted BPM, share of beats on it, spread).
 
 ## Setup
 Run `setup.cmd` once. It needs Python 3 and ffmpeg on PATH. On first use the model (~80 MB) downloads to `%USERPROFILE%\.cache\torch`.

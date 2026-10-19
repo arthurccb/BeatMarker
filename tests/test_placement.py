@@ -107,10 +107,46 @@ class Unsure(unittest.TestCase):
 
     def test_marker_carries_the_flag(self):
         messy = [0.0, 0.3, 0.9, 1.1, 1.8, 2.05, 2.8] + [3.3 + 0.5 * k for k in range(30)]
-        found = placement.clean(messy, [0.0, 3.3], {"fill_missed_beats": False, "remove_doubles": False})[0]
+        found = placement.clean(messy, [0.0, 3.3], {"fill_missed_beats": False, "remove_doubles": False, "grid": "follow"})[0]
         placed = placement.marker_frames(found, (0.0, 18.3), 458)
         self.assertTrue(placed[0][3])
         self.assertFalse(placed[-1][3])
+
+
+# 142 BPM, reported on the tracker's 20 ms raster, with a 30-beat stretch where it lost the pulse
+TRUE_142 = [3.0 + k * 60 / 142 for k in range(200)]
+HEARD_142 = [round(t / 0.02) * 0.02 for t in TRUE_142[:80]] + [TRUE_142[80] + 0.37 * k for k in range(1, 30)]     + [round(t / 0.02) * 0.02 for t in TRUE_142[110:]]
+
+
+class Grid(unittest.TestCase):
+    TRUE, HEARD = TRUE_142, HEARD_142
+
+    def test_fit_recovers_exact_tempo_and_phase(self):
+        grid = placement.fit_grid(self.HEARD)
+        self.assertAlmostEqual(60 / grid["period"], 142, delta=0.01)
+        self.assertLess(abs(placement.steady_beats(grid, 2.9, 3.1)[0] - 3.0), 0.003)
+        self.assertGreater(grid["share"], 0.8)
+
+    def test_steady_grid_bridges_the_lost_stretch(self):
+        found, report = placement.clean(self.HEARD, self.HEARD[::4], {})
+        self.assertEqual(report["grid"], "steady")
+        times = [t for t, _, _, _, _ in found]
+        self.assertEqual(len(times), 200)
+        self.assertLess(max(abs(a - b) for a, b in zip(times, self.TRUE)), 0.003)
+        unsure = [i for i, label in enumerate(found) if label[4]]
+        self.assertTrue(unsure and min(unsure) >= 80 and max(unsure) <= 110)
+
+    def test_drifting_tempo_is_followed(self):
+        live, t = [], 0.0
+        for k in range(120):
+            live.append(round(t, 3))
+            t += 0.5 * (1 + 0.15 * k / 120)  # slows down 15% over the song
+        found, report = placement.clean(live, live[::4], {})
+        self.assertEqual(report["grid"], "follow")
+        self.assertEqual([x for x, _, _, _, _ in found], live)
+
+    def test_grid_follow_keeps_detected_beats(self):
+        self.assertEqual(placement.clean(self.HEARD, self.HEARD[::4], {"grid": "follow"})[1]["grid"], "follow")
 
 
 class Meter(unittest.TestCase):

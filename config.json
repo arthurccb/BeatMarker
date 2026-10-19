@@ -8,6 +8,7 @@
   "remove_doubles": true,
   "fold_double_time": true,
   "fill_missed_beats": true,
+  "grid": "auto",
   "replace_previous": true,
   "marker_origin": "clip",
   "analysis_timeout_seconds": 900
