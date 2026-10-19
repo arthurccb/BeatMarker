@@ -28,7 +28,7 @@ Resolve's scripting API has no beat detection of its own (checked against the 21
 | `fill_missed_beats` | add beats where the tracker skipped one to three, or counted every other beat for a stretch |
 | `grid` | `"auto"`, `"steady"` or `"follow"`: see "Steady grid" below |
 | `replace_previous` | remove this tool's earlier markers first |
-| `marker_origin` | `"clip"` or `"source"`: see "Open questions" |
+| `marker_origin` | `"source"` (default: marker frames count from the start of the media file, which is how Resolve keeps clip markers on the same audio when you trim) or `"clip"` (from the clip's first visible frame; only for testing) |
 
 ## Cleanup
 The tracker finds each beat on its own, so real tempo changes are followed automatically, but it
@@ -59,6 +59,6 @@ Run `setup.cmd` once. It needs Python 3 and ffmpeg on PATH. On first use the mod
 `python -m unittest discover -s tests -v`
 
 ## Open questions for the first trial
-- **Marker origin.** It isn't documented whether `TimelineItem.AddMarker` counts frames from the clip's first *visible* frame or from the start of its source media. The default `"clip"` assumes the first. If markers on a **trimmed** clip are shifted by the trimmed amount, set `"marker_origin": "source"`.
+- **Marker origin.** Settled by a trial: on a trimmed clip, markers counted from the first visible frame came out shifted, so `TimelineItem.AddMarker` counts from the start of the source media. Still to check: a clip at another speed.
 - **Source range.** `last_run.log` records which way of reading the clip's source range was used (`source time`, `source frames` or `left offset`) and the raw values, so a mismatch can be diagnosed.
 - Resolve is busy while a new song is analysed (a few seconds per song on CPU); cached songs are instant.

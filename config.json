@@ -10,6 +10,6 @@
   "fill_missed_beats": true,
   "grid": "auto",
   "replace_previous": true,
-  "marker_origin": "clip",
+  "marker_origin": "source",
   "analysis_timeout_seconds": 900
 }

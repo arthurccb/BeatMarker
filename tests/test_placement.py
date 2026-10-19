@@ -190,8 +190,11 @@ class Frames(unittest.TestCase):
     def test_trimmed_clip_starts_counting_at_its_first_frame(self):
         self.assertEqual(frames((2.0, 4.0), 50), [0, 12, 25, 38])
 
-    def test_origin_offset_is_added(self):
-        self.assertEqual(frames((2.0, 4.0), 50, origin_offset=50)[0], 50)
+    def test_source_frames_count_from_the_start_of_the_file(self):
+        self.assertEqual(frames((2.0, 4.0), 50, source_fps=25), [50, 62, 75, 88])
+
+    def test_source_frames_ignore_speed(self):
+        self.assertEqual(frames((0.0, 4.0), 50, source_fps=25), frames((0.0, 4.0), 100, source_fps=25))
 
     def test_double_speed_clip_packs_beats_closer(self):
         self.assertEqual(frames((0.0, 4.0), 50), [0, 6, 12, 19, 25, 31, 38, 44])
