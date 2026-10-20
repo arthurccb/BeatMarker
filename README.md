@@ -1,6 +1,6 @@
 # Beat Markers for DaVinci Resolve (trial)
 
-Select clips on the timeline, run **Workspace > Scripts > Beat Markers - Mark selected clips**, and each
+Select clips on the timeline, run **Workspace > Scripts > Utility > Beat Markers - Mark selected clips**, and each
 clip gets clip markers on its beats in a repeating colour cycle: Red, Yellow, Green, Cyan, Blue,
 Purple, Pink, Cream. In 4/4 the cycle is two bars, so each colour recurs every 8 beats; in 3/4 and
 6/8 it is 6 beats. Red always starts a bar. Beats the tracker was unsure about (intros or
@@ -52,14 +52,28 @@ cleaned, detected beats as before. `"steady"` forces the grid and `"follow"` tur
 
 `last_run.log` lists what the cleanup changed per song, including `grid_fit` (fitted BPM, share of beats on it, spread).
 
-## Transitions (in progress)
-Beat-matched transitions between two songs use the same beats. `beatmarker/transition.py` works out
-where every beat of both songs should play: the incoming song follows the outgoing beats for a
-sync length and then eases to its own (or a chosen) tempo, or the outgoing song eases to the
-incoming tempo, or both meet halfway. `beatmarker/stretch.py` renders a song through that map into
-a WAV: "keep" key with the [Rubber Band](https://breakfastquay.com/rubberband/) R3 engine, or
-"vinyl" (pitch follows tempo) by direct resampling. On a click track every beat lands within 1 ms.
-The Resolve side (dialog, placing the render on the timeline) is next.
+## Beat-matched transitions
+Put the incoming song on another audio track so it overlaps the outgoing one roughly where the mix
+should happen, select both, and run **Workspace > Scripts > Utility > Beat Markers - Beat-match
+transition**. Both clips must play forwards at 100% speed. A window asks:
+
+| setting | meaning |
+|---|---|
+| Who changes tempo | **Incoming follows** (it plays at the outgoing tempo, then eases to its own), **Outgoing leads** (it eases to the incoming tempo before the incoming song starts) or **Meet in the middle** |
+| Together for (bars) | how long both play at the same tempo, from the incoming song's first bar |
+| Ease over (bars) | how long the incoming song takes to reach its final tempo (0 = jump) |
+| Incoming ends at BPM | empty = the song's own tempo |
+| Pitch | **Keep key** ([Rubber Band](https://breakfastquay.com/rubberband/) R3 engine) or **Vinyl** (pitch follows tempo) |
+
+The incoming song's first bar start at or after its in point is snapped to the nearest outgoing bar
+start. The song(s) that change are rendered to `renders/` with every beat on the exact sample (on
+a click track all beats land within 1 ms), imported into a **Beat Markers renders** bin, put on
+new audio tracks ("Beat-matched in" / "out") with beat markers, and the original clips are
+disabled, not deleted. Fades are up to you. The last choices are remembered.
+
+How it works: `beatmarker/transition.py` maps every beat of both songs to its new timeline time;
+`beatmarker/stretch.py` (in `.venv`) renders through that map; `beatmarker/transition_side.py`
+reads the clips and places the renders.
 
 ## Setup
 Run `setup.cmd` once. It needs Python 3 and ffmpeg on PATH, and downloads the Rubber Band command-line tool (GPL) into `tools/`. On first use the model (~80 MB) downloads to `%USERPROFILE%\.cache\torch`.

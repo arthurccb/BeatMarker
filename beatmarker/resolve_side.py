@@ -71,12 +71,17 @@ def remove_previous(item):
     return removed
 
 
-def mark_item(item, timeline_fps, config, analyses, log):
+class Skip(Exception):
+    """A clip this tool cannot use; the message says why."""
+
+
+def song_of(item, timeline_fps, config, analyses, log):
+    """(path, analysis with cleaned labels, (how, start_sec, end_sec) of the file the clip plays)."""
     name = item.GetName()
     pool_item = item.GetMediaPoolItem()
     path = pool_item.GetClipProperty("File Path") if pool_item else ""
     if not path or not os.path.isfile(path):
-        return f"{name}: skipped - no media file behind this clip (compound, Fusion or generated clip?)."
+        raise Skip(f"{name}: skipped - no media file behind this clip (compound, Fusion or generated clip?).")
     if path not in analyses:
         result = analyze(path, config["analysis_timeout_seconds"])
         result["labels"], result["cleanup"] = placement.clean(result["beats"], result["downbeats"], config)
@@ -89,12 +94,16 @@ def mark_item(item, timeline_fps, config, analyses, log):
     log.append(f"  start={item.GetStart(True)} dur={item.GetDuration(True)} left={item.GetLeftOffset(True)} "
                f"speed={item.GetSpeed()} candidates={options} chosen={window}")
     if not window:
-        return f"{name}: skipped - could not work out which part of the file this clip plays (see last_run.log)."
-    frames = placement.marker_frames(result["labels"], window[1:], number(item.GetDuration(True)) or 0,
+        raise Skip(f"{name}: skipped - could not work out which part of the file this clip plays (see last_run.log).")
+    return path, result, window
+
+
+def add_markers(item, labels, window, per_bar, config, log):
+    """Beat markers on one clip; returns how many were added."""
+    frames = placement.marker_frames(labels, window, number(item.GetDuration(True)) or 0,
                                      config["marker_origin"] == "source", config["mode"], config["every"])
     removed = remove_previous(item) if config["replace_previous"] else 0
     added = 0
-    per_bar = result["cleanup"]["beats_per_bar"]
     per_cycle = placement.cycle_bars(per_bar, config["cycle_bars"])
     unsure_color = config.get("unsure_color")
     for frame, bar, beat_number, unsure in frames:
@@ -105,6 +114,17 @@ def mark_item(item, timeline_fps, config, analyses, log):
         added += bool(item.AddMarker(frame, color, f"Bar {bar} . {beat_number}", note, 1,
                                      f"{placement.MARKER_TAG}:{bar}:{beat_number}"))
     log.append(f"  markers: planned={len(frames)} added={added} removed={removed} first={frames[:4]}")
+    return added
+
+
+def mark_item(item, timeline_fps, config, analyses, log):
+    name = item.GetName()
+    try:
+        path, result, window = song_of(item, timeline_fps, config, analyses, log)
+    except Skip as skip:
+        return str(skip)
+    per_bar = result["cleanup"]["beats_per_bar"]
+    added = add_markers(item, result["labels"], window[1:], per_bar, config, log)
     bpm = result["cleanup"].get("bpm") or result.get("bpm")
     bpm = f", {bpm:g} BPM" if bpm else ""
     grid = " (steady grid)" if result["cleanup"].get("grid") == "steady" else ""

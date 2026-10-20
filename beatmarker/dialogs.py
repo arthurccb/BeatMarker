@@ -1,0 +1,96 @@
+"""Small windows in Resolve's own UI toolkit (fusion.UIManager). Runs inside Resolve."""
+
+WHO = [("incoming", "Incoming follows: it plays at the outgoing tempo, then eases to its own"),
+       ("outgoing", "Outgoing leads: it eases to the incoming tempo before the mix"),
+       ("middle", "Meet in the middle: both move to the tempo halfway between")]
+PITCH = [("keep", "Keep key (tempo changes, pitch stays)"),
+         ("vinyl", "Vinyl (pitch follows tempo, like a turntable)")]
+
+
+def show(fusion, bmd, text):
+    """A message with an OK button; also printed to the console."""
+    print(f"Beat Markers: {text}")
+    try:
+        ui = fusion.UIManager
+        dispatcher = bmd.UIDispatcher(ui)
+        window = dispatcher.AddWindow({"ID": "BeatMarkers", "WindowTitle": "Beat Markers", "Geometry": [300, 300, 560, 200]},
+                                      ui.VGroup([ui.Label({"ID": "Text", "Text": text, "WordWrap": True}),
+                                                 ui.Button({"ID": "OK", "Text": "OK"})]))
+
+        def close(event):
+            dispatcher.ExitLoop()
+        window.On.OK.Clicked = close
+        window.On.BeatMarkers.Close = close
+        window.Show()
+        dispatcher.RunLoop()
+        window.Hide()
+    except Exception:  # noqa: BLE001 - the console line above is the fallback
+        pass
+
+
+def ask_transition(fusion, bmd, out_name, out_bpm, in_name, in_bpm, per_bar, settings):
+    """Transition settings from the user, or None when cancelled."""
+    ui = fusion.UIManager
+    dispatcher = bmd.UIDispatcher(ui)
+
+    def row(label, widget):
+        return ui.HGroup({"Weight": 0}, [ui.Label({"Text": label, "Weight": 0.35}), widget])
+    final = settings.get("final_bpm")
+    window = dispatcher.AddWindow(
+        {"ID": "BeatMatch", "WindowTitle": "Beat Markers - Beat-match transition", "Geometry": [300, 250, 620, 330]},
+        ui.VGroup([
+            ui.Label({"Text": f"Outgoing: {out_name} ({out_bpm:g} BPM)\nIncoming: {in_name} ({in_bpm:g} BPM)",
+                      "WordWrap": True, "Weight": 0}),
+            row("Who changes tempo", ui.ComboBox({"ID": "Who", "Weight": 0.65})),
+            row("Together for (bars)", ui.SpinBox({"ID": "Sync", "Minimum": 1, "Maximum": 512,
+                                                    "Value": int(settings["sync_bars"]), "Weight": 0.65})),
+            row("Ease over (bars)", ui.SpinBox({"ID": "Ramp", "Minimum": 0, "Maximum": 512,
+                                                 "Value": int(settings["ramp_bars"]), "Weight": 0.65})),
+            row("Incoming ends at BPM", ui.LineEdit({"ID": "Final", "Text": f"{final:g}" if final else "",
+                                                     "PlaceholderText": f"its own tempo ({in_bpm:g})", "Weight": 0.65})),
+            row("Pitch", ui.ComboBox({"ID": "Pitch", "Weight": 0.65})),
+            ui.Label({"ID": "Info", "Text": "", "WordWrap": True, "Weight": 0}),
+            ui.HGroup({"Weight": 0}, [ui.HGap(), ui.Button({"ID": "Cancel", "Text": "Cancel"}),
+                                      ui.Button({"ID": "OK", "Text": "Make transition"})]),
+        ]))
+    items = window.GetItems()
+    items["Who"].AddItems([text for _, text in WHO])
+    keys = [key for key, _ in WHO]
+    items["Who"].CurrentIndex = keys.index(settings["who"]) if settings["who"] in keys else 0
+    items["Pitch"].AddItems([text for _, text in PITCH])
+    items["Pitch"].CurrentIndex = 1 if settings.get("pitch") == "vinyl" else 0
+    answer = {}
+
+    def info(event=None):
+        who = WHO[items["Who"].CurrentIndex][0]
+        shared = {"incoming": out_bpm, "outgoing": in_bpm, "middle": (out_bpm + in_bpm) / 2}[who]
+        bar = 60.0 / shared * per_bar
+        sync, ramp = items["Sync"].Value, items["Ramp"].Value
+        items["Info"].Text = (f"Together at {shared:.1f} BPM for {sync * bar:.1f} s, then the incoming song eases "
+                              f"over {ramp * bar:.1f} s. The mix starts on the incoming song's first bar.")
+
+    def ok(event):
+        text = items["Final"].Text.strip().replace(",", ".")
+        try:
+            final_bpm = float(text) if text else None
+        except ValueError:
+            items["Info"].Text = "Type a number for the final BPM, or leave it empty for the song's own tempo."
+            return
+        answer.update({"who": WHO[items["Who"].CurrentIndex][0], "sync_bars": int(items["Sync"].Value),
+                       "ramp_bars": int(items["Ramp"].Value), "final_bpm": final_bpm,
+                       "pitch": PITCH[items["Pitch"].CurrentIndex][0]})
+        dispatcher.ExitLoop()
+
+    def cancel(event):
+        dispatcher.ExitLoop()
+    window.On.OK.Clicked = ok
+    window.On.Cancel.Clicked = cancel
+    window.On.BeatMatch.Close = cancel
+    window.On.Who.CurrentIndexChanged = info
+    window.On.Sync.ValueChanged = info
+    window.On.Ramp.ValueChanged = info
+    info()
+    window.Show()
+    dispatcher.RunLoop()
+    window.Hide()
+    return answer or None

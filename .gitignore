@@ -4,3 +4,4 @@ __pycache__/
 last_run.log
 tools/
 renders/
+last_transition.json
