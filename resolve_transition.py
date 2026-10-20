@@ -38,6 +38,7 @@ except Exception as exc:  # noqa: BLE001 - the user has no console open
     message = f"Something went wrong: {type(exc).__name__}: {exc}\n\n{traceback.format_exc()[-1500:]}"
 resolve_side.progress.close()
 if isinstance(ctx, dict):
+    ctx["log"].extend(resolve_side.progress.notes)
     transition_side.write_log(ctx)
 if message:
     dialogs.show(_fusion, _bmd, message)
