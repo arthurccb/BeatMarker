@@ -66,10 +66,19 @@ transition**. Both clips must play forwards at 100% speed. A window asks:
 | Pitch | **Keep key** ([Rubber Band](https://breakfastquay.com/rubberband/) R3 engine) or **Vinyl** (pitch follows tempo) |
 
 The incoming song's first bar start at or after its in point is snapped to the nearest outgoing bar
-start. The song(s) that change are rendered to `renders/` with every beat on the exact sample (on
-a click track all beats land within 1 ms), imported into a **Beat Markers renders** bin, put on
-new audio tracks ("Beat-matched in" / "out") with beat markers, and the original clips are
-disabled, not deleted. Fades are up to you. The last choices are remembered.
+start. Empty audio and video tracks are deleted first (track 1 always stays), so repeated tries do
+not pile up tracks. The song(s) that change are rendered to `renders/` with every beat on the exact
+sample (on a click track all beats land within 1 ms); only the part that changes tempo goes through
+the stretcher, the rest is copied. The renders are imported into a **Beat Markers renders** bin, put
+on new audio tracks ("Beat-matched in" / "out") with beat markers, and the original clips are
+disabled, not deleted. Fuchsia timeline markers show where the songs meet, where the incoming song
+starts easing and where it reaches its tempo (and, when the outgoing song moves, where it starts
+easing); running again over the same clips replaces them. Fades are up to you. The last choices are
+remembered. A render's beats are stored with it, so using a render in a new transition needs no
+analysis.
+
+While a new song is analysed or a render is made, a small window shows what is happening and for how
+long, with a Cancel button. Analysing a new song takes 20-60 s on the CPU; cached songs are instant.
 
 How it works: `beatmarker/transition.py` maps every beat of both songs to its new timeline time;
 `beatmarker/stretch.py` (in `.venv`) renders through that map; `beatmarker/transition_side.py`

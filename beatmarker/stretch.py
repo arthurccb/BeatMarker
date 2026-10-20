@@ -8,6 +8,7 @@ map: [[source second, timeline second], ...] at every beat (transition.timemap).
 timeline_start: the timeline second the output's first sample will play at; the output starts with
   silence up to the first mapped point, so beats land on the sample even though Resolve places
   clips on whole frames.
+beats / downbeats (optional): where the beats fall in the render (seconds); stored as its analysis.
 pitch: "keep" (tempo changes, key stays: Rubber Band R3 engine) or "vinyl" (pitch follows tempo,
   like a turntable: direct resampling).
 out: the WAV to write (32-bit float stereo, 48 kHz).
@@ -24,7 +25,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from beatmarker.analyze import find_ffmpeg  # noqa: E402
+from beatmarker.analyze import cache_file, estimate_bpm, find_ffmpeg  # noqa: E402
 
 RUBBERBAND = ROOT / "tools" / "rubberband" / "rubberband-r3.exe"
 PREFIX = "STRETCH_RESULT:"
@@ -100,6 +101,50 @@ def vinyl(samples, points, frames_out):
     return out.astype(np.float32)
 
 
+def changed_span(points, margin):
+    """The part of the time map whose speed differs from 1, widened by `margin` source samples into
+    the unchanged audio on both sides, as its own list of points; None when nothing changes.
+    Outside it the audio only shifts, so it can be copied instead of going through the stretcher."""
+    moved = [i for i, (a, b) in enumerate(zip(points, points[1:])) if b[1] - a[1] != b[0] - a[0]]
+    if not moved:
+        return None
+    (s0, t0), (s1, t1) = points[moved[0]], points[moved[-1] + 1]
+    low = max(points[0][0], s0 - margin)
+    high = min(points[-1][0], s1 + margin)
+    inner = [(s, t) for s, t in points if low < s < high]
+    return [(low, low + t0 - s0)] + inner + [(high, high + t1 - s1)]
+
+
+def keep_key_part(samples, points, frames_out, work, fade=960):
+    """Keep-key render where only the changed stretch goes through Rubber Band; the audio before and
+    after it is copied and joined with 20 ms crossfades (both sides line up to the sample)."""
+    import numpy as np
+    span = changed_span(points, margin=RATE)
+    out = np.zeros((frames_out, samples.shape[1]), dtype=np.float32)
+
+    def copy(begin, end, shift):  # output samples begin..end from source sample t - shift
+        lo, hi = max(begin, shift, 0), min(end, len(samples) + shift, frames_out)
+        if hi > lo:
+            out[lo:hi] = samples[lo - shift:hi - shift]
+    if span is None:
+        copy(0, frames_out, points[0][1] - points[0][0])
+        return out
+    (s0, t0), (s1, t1) = span[0], span[-1]
+    middle = keep_key(samples[s0:s1], [(s - s0, t - t0) for s, t in span], t1 - t0, work)[:t1 - t0]
+    end = t0 + len(middle)
+    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)[:, None]
+    copy(0, t0 + fade, t0 - s0)                     # unchanged start
+    joined = out[t0:t0 + fade].copy()
+    out[t0:end] = middle
+    if s0 > points[0][0]:
+        out[t0:t0 + fade] = joined * (1 - ramp) + middle[:fade] * ramp
+    if s1 < points[-1][0]:
+        tail = out[end - fade:end].copy()
+        copy(end - fade, frames_out, t1 - s1)       # unchanged end
+        out[end - fade:end] = tail * (1 - ramp) + out[end - fade:end] * ramp
+    return out
+
+
 def render(job):
     import numpy as np
     start, end = float(job["start"]), float(job["end"])
@@ -119,12 +164,20 @@ def render(job):
         body = vinyl(samples, points, frames_out)
     else:
         with tempfile.TemporaryDirectory(prefix="beatmarker-") as work:
-            body = keep_key(samples, points, frames_out, work)
+            body = keep_key_part(samples, points, frames_out, work)
     pad = np.zeros((int(round(lead * RATE)), count), dtype=np.float32)
     out = Path(job["out"])
     out.parent.mkdir(parents=True, exist_ok=True)
     write_wav(out, np.concatenate([pad, body[:frames_out]]))
-    return {"ok": True, "out": str(out), "seconds": round((len(pad) + min(len(body), frames_out)) / RATE, 4)}
+    seconds = round((len(pad) + min(len(body), frames_out)) / RATE, 4)
+    if job.get("beats"):  # the render's beats are known exactly: no need to analyse it if it is used again
+        beats = [round(b, 5) for b in job["beats"] if 0 <= b <= seconds]
+        cache = cache_file(out)
+        cache.parent.mkdir(exist_ok=True)
+        cache.write_text(json.dumps({"ok": True, "file": str(out), "beats": beats,
+                                     "downbeats": [round(b, 5) for b in job.get("downbeats", []) if 0 <= b <= seconds],
+                                     "bpm": estimate_bpm(beats), "duration": seconds}), encoding="utf-8")
+    return {"ok": True, "out": str(out), "seconds": seconds}
 
 
 def main(argv):

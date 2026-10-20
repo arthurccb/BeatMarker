@@ -9,7 +9,7 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
-import subprocess
+import re
 
 from beatmarker import resolve_side, transition
 from beatmarker.resolve_side import Skip, number
@@ -94,16 +94,11 @@ def offset(song, fps):
     return song["frame"] / fps - song["window"][0]
 
 
-def run_stretch(job, timeout):
-    analyzer_python = resolve_side.ANALYZER_PYTHON
-    if not analyzer_python.is_file():
-        raise RuntimeError(f"The analyzer environment is missing ({analyzer_python}). Run setup.cmd in {ROOT}.")
+def run_stretch(job, timeout, label):
     RENDERS.mkdir(exist_ok=True)
     job_file = Path(job["out"]).with_suffix(".json")
     job_file.write_text(json.dumps(job), encoding="utf-8")
-    child = subprocess.run([str(analyzer_python), str(STRETCH), str(job_file)], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    child = resolve_side.run_child([STRETCH, job_file], timeout, label)
     for line in reversed(child.stdout.splitlines()):
         if line.startswith("STRETCH_RESULT:"):
             result = json.loads(line[len("STRETCH_RESULT:"):])
@@ -119,11 +114,44 @@ def render_song(song, beats, times, fps, tag, pitch, timeout):
     start, end = song["window"]
     pairs = transition.timemap(beats, times, start, end)
     begin = math.floor(pairs[0][1] * fps + 1e-6) / fps  # a whole frame: the render starts with silence up to it
-    stem = Path(song["path"]).stem[:60]
+    stem = re.sub(r"( - (in|out) \w+ - \d{8}-\d{6})+$", "", Path(song["path"]).stem)[:60]  # a render of a render
     out = RENDERS / f"{stem} - {tag} - {datetime.now():%Y%m%d-%H%M%S}.wav"
-    result = run_stretch({"file": song["path"], "start": start, "end": end, "map": pairs,
-                          "timeline_start": begin, "pitch": pitch, "out": str(out)}, timeout)
+    beats = [t - begin for t in times]
+    downbeats = [t - begin for t, label in zip(times, song["labels"]) if label[2] == 1]
+    label = (f"Rendering {song['name']} at its new tempo ({'keep key' if pitch == 'keep' else 'vinyl'}). "
+             "Only the part that changes tempo is stretched; this takes a few seconds per 10 s of it.")
+    result = run_stretch({"file": song["path"], "start": start, "end": end, "map": pairs, "timeline_start": begin,
+                          "pitch": pitch, "out": str(out), "beats": beats, "downbeats": downbeats}, timeout, label)
     return {"file": result["out"], "seconds": result["seconds"], "begin": begin}
+
+
+def delete_empty_tracks(timeline, log):
+    """Remove empty audio and video tracks (track 1 always stays), like Resolve's Delete Empty
+    Tracks, so trying a transition several times does not pile up tracks."""
+    removed = 0
+    for kind in ("audio", "video"):
+        for index in range(timeline.GetTrackCount(kind), 1, -1):
+            if not timeline.GetItemListInTrack(kind, index):
+                removed += bool(timeline.DeleteTrack(kind, index))
+    log.append(f"empty tracks removed: {removed}")
+    return removed
+
+
+MIX_TAG = "beatmarker-mix"
+
+
+def mark_mix_points(ctx, points):
+    """Timeline markers at the transition's key moments; earlier ones over these clips are replaced.
+    points: [(timeline second, name, note)]."""
+    timeline, fps = ctx["timeline"], ctx["fps"]
+    first = timeline.GetStartFrame()
+    low = int(ctx["out"]["frame"]) - first
+    high = int(ctx["in"]["end_frame"] or ctx["in"]["frame"] + 10 ** 7) - first
+    for frame, info in (timeline.GetMarkers() or {}).items():
+        if str(info.get("customData", "")) == MIX_TAG and low <= frame <= high:
+            timeline.DeleteMarkerAtFrame(frame)
+    for seconds, name, note in points:
+        timeline.AddMarker(int(round(seconds * fps)) - first, "Fuchsia", name, note, 1, MIX_TAG)
 
 
 def render_folder(media_pool):
@@ -177,21 +205,31 @@ def apply(ctx, choices):
                              final_bpm=choices.get("final_bpm"))
     report = result["report"]
     log.append(f"choices={choices} meet out_beat={k} in_beat={j} report={report}")
+    delete_empty_tracks(ctx["timeline"], log)
     timeout = ctx["config"]["analysis_timeout_seconds"]
     lines = []
-    if choices["who"] != "incoming":
-        render = render_song(out, [label[0] for label in out["labels"]], result["outgoing"], fps,
-                             "out " + choices["who"], choices["pitch"], timeout)
-        track, _ = place(ctx, out, render, result["outgoing"], "Beat-matched out", log)
-        lines.append(f"{out['name']}: eased to {report['shared_bpm']:g} BPM, on new audio track A{track}.")
+    out_render = None
+    if choices["who"] != "incoming":  # render everything first, so Cancel leaves the timeline untouched
+        out_render = render_song(out, [label[0] for label in out["labels"]], result["outgoing"], fps,
+                                 "out " + choices["who"], choices["pitch"], timeout)
     render = render_song(inc, in_beats, result["incoming"], fps, "in " + choices["who"], choices["pitch"], timeout)
+    if out_render:
+        track, _ = place(ctx, out, out_render, result["outgoing"], "Beat-matched out", log)
+        lines.append(f"{out['name']}: eased to {report['shared_bpm']:g} BPM, on new audio track A{track}.")
     track, _ = place(ctx, inc, render, result["incoming"], "Beat-matched in", log)
     lines.append(f"{inc['name']}: plays at {report['shared_bpm']:g} BPM for {choices['sync_bars']} bars "
                  f"({report['sync_seconds']:.1f} s), then eases to {report['final_bpm']:g} BPM over "
                  f"{choices['ramp_bars']} bars ({report['ramp_seconds']:.1f} s); on new audio track A{track}.")
+    points = [(report["meet_at"], "Mix: songs meet", f"Both at {report['shared_bpm']:g} BPM from here"),
+              (report["sync_end_at"], "Mix: incoming eases", f"Towards {report['final_bpm']:g} BPM"),
+              (report["ramp_end_at"], "Mix: incoming at its tempo", f"{report['final_bpm']:g} BPM from here")]
+    if report.get("outgoing_ramp_at") is not None:
+        points.insert(0, (report["outgoing_ramp_at"], "Mix: outgoing eases", f"Towards {report['shared_bpm']:g} BPM"))
+    mark_mix_points(ctx, points)
     meet = report["meet_at"] - ctx["timeline"].GetStartFrame() / fps
     lines.append(f"The songs meet on a bar start at {int(meet // 60)}:{meet % 60:05.2f} into the timeline. "
-                 "The original clips are disabled, not deleted. Fade them in and out as you like.")
+                 "Fuchsia timeline markers show where they meet, where the incoming song starts easing and where "
+                 "it reaches its tempo. The original clips are disabled, not deleted. Fade them in and out as you like.")
     return "\n".join(lines)
 
 

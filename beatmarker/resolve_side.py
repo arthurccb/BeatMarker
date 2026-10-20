@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 import subprocess
 
-from beatmarker import placement
+from beatmarker import analyze as analyzer, placement
 
 ROOT = Path(__file__).resolve().parent.parent
 ANALYZER_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
 ANALYZER = ROOT / "beatmarker" / "analyze.py"
 CONFIG = ROOT / "config.json"
 LOG = ROOT / "last_run.log"
+progress = None  # set by the menu items: shows a window while a child process works (dialogs.Progress)
 DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": "auto", "cycle_bars": "auto",
             "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"], "unsure_color": "Cocoa",
             "remove_doubles": True, "fold_double_time": True, "fill_missed_beats": True,
@@ -27,12 +28,28 @@ def load_config():
     return config
 
 
-def analyze(path, timeout):
+def run_child(command, timeout, label):
+    """Run a .venv script; with a progress window when the menu item set one up."""
     if not ANALYZER_PYTHON.is_file():
         raise RuntimeError(f"The analyzer environment is missing ({ANALYZER_PYTHON}). Run setup.cmd in {ROOT}.")
-    child = subprocess.run([str(ANALYZER_PYTHON), str(ANALYZER), path], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    command = [str(ANALYZER_PYTHON)] + [str(part) for part in command]
+    if progress is not None:
+        return progress.run(command, timeout, label)
+    return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def analyze(path, timeout):
+    try:  # cached songs are read here directly: no child process at all
+        cached = analyzer.cache_file(path)
+        if cached.is_file():
+            result = json.loads(cached.read_text(encoding="utf-8"))
+            result["cached"] = True
+            return result
+    except (OSError, ValueError):
+        pass
+    child = run_child([ANALYZER, path], timeout,
+                      f"Finding the beats in {Path(path).name}. A new song takes 20-60 seconds; after that it is cached.")
     for line in reversed(child.stdout.splitlines()):
         if line.startswith("BEATS_RESULT:"):
             result = json.loads(line[len("BEATS_RESULT:"):])

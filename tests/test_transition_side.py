@@ -66,13 +66,26 @@ class MediaPool:
 
 class Timeline:
     def __init__(self, items):
-        self.items, self.tracks, self.names = items, 2, {}
+        self.items, self.tracks, self.names, self.markers = items, 2, {}, {}
+        self.contents = {("audio", 1): ["out"], ("audio", 2): ["in"]}
+
+    def GetItemListInTrack(self, kind, index): return self.contents.get((kind, index), [])
+    def DeleteTrack(self, kind, index): self.tracks -= kind == "audio"; return True
+    def GetMarkers(self): return dict(self.markers)
+    def DeleteMarkerAtFrame(self, frame): return self.markers.pop(frame, None) is not None
+
+    def AddMarker(self, frame, color, name, note, duration, data):
+        self.markers[frame] = {"color": color, "name": name, "customData": data}
+        return True
 
     def GetSelectedClips(self): return self.items
     def GetSetting(self, key): return FPS
     def GetName(self): return "test"
     def GetStartFrame(self): return 86400
-    def AddTrack(self, kind, sub): self.tracks += 1; return True
+    def AddTrack(self, kind, sub):
+        self.tracks += 1
+        self.contents[(kind, self.tracks)] = ["render"]
+        return True
     def GetTrackCount(self, kind): return self.tracks
     def SetTrackName(self, kind, index, name): self.names[index] = name; return True
 
@@ -107,7 +120,7 @@ class Transition(unittest.TestCase):
         self.resolve.GetProjectManager.return_value.GetCurrentProject.return_value = project
         self.renders = []
 
-        def run_stretch(job, timeout):
+        def run_stretch(job, timeout, label):
             self.renders.append(job)
             seconds = job["map"][-1][1] - job["timeline_start"]
             return {"ok": True, "out": job["out"], "seconds": seconds}
@@ -146,6 +159,37 @@ class Transition(unittest.TestCase):
         first_sync = [f for f in bar_frames if f >= 86400 + 150 * FPS][:8 * 4]
         self.assertTrue(all(min(abs(f - o) for o in out_frames) <= 1 for f in first_sync))
         self.assertIn("128 BPM", message)
+
+    def test_render_knows_its_beats(self):
+        ctx = transition_side.prepare(self.resolve)
+        transition_side.apply(ctx, self.choices())
+        job = self.renders[0]
+        self.assertTrue(job["beats"] and job["downbeats"])
+        self.assertTrue(set(job["downbeats"]) <= set(job["beats"]))
+
+    def test_mix_points_are_marked_and_replaced(self):
+        ctx = transition_side.prepare(self.resolve)
+        transition_side.apply(ctx, self.choices())
+        names = sorted(m["name"] for m in self.timeline.markers.values())
+        self.assertEqual(names, ["Mix: incoming at its tempo", "Mix: incoming eases", "Mix: songs meet"])
+        meet = [f for f, m in self.timeline.markers.items() if m["name"] == "Mix: songs meet"][0]
+        self.assertTrue(140 * FPS <= meet <= 160 * FPS)  # frames count from the timeline start
+        transition_side.apply(transition_side.prepare(self.resolve), self.choices(sync_bars=4))
+        self.assertEqual(len(self.timeline.markers), 3)
+
+    def test_empty_tracks_are_removed_first(self):
+        for index in (3, 4, 5):
+            self.timeline.contents[("audio", index)] = []
+        self.timeline.tracks = 5
+        transition_side.apply(transition_side.prepare(self.resolve), self.choices())
+        self.assertEqual(self.timeline.tracks, 3)  # 1 and 2 with songs, plus the new render track
+
+    def test_render_of_a_render_keeps_a_short_name(self):
+        ctx = transition_side.prepare(self.resolve)
+        ctx["in"]["path"] = str(Path(ctx["in"]["path"]).with_name("Song - in incoming - 20261020-211330.wav"))
+        transition_side.apply(ctx, self.choices())
+        self.assertTrue(Path(self.renders[0]["out"]).name.startswith("Song - in incoming - "))
+        self.assertEqual(Path(self.renders[0]["out"]).name.count(" - in incoming - "), 1)
 
     def test_outgoing_leads_renders_both(self):
         ctx = transition_side.prepare(self.resolve)

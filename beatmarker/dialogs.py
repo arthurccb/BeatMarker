@@ -28,6 +28,80 @@ def show(fusion, bmd, text):
         pass
 
 
+class Cancelled(Exception):
+    """The user pressed Cancel in the progress window."""
+
+
+class Progress:
+    """A window that says what is happening while a child process works, with the elapsed time and a
+    Cancel button. Resolve keeps drawing while it is open. Falls back to a plain wait when Resolve's
+    UI toolkit is not available."""
+
+    def __init__(self, fusion, bmd):
+        self.fusion, self.bmd = fusion, bmd
+        self.window = self.dispatcher = self.items = None
+
+    def _open(self):
+        if self.window is None:
+            ui = self.fusion.UIManager
+            self.dispatcher = self.bmd.UIDispatcher(ui)
+            self.window = self.dispatcher.AddWindow(
+                {"ID": "BMProgress", "WindowTitle": "Beat Markers - working", "Geometry": [320, 320, 560, 150]},
+                ui.VGroup([ui.Label({"ID": "Label", "Text": "", "WordWrap": True}),
+                           ui.Label({"ID": "Time", "Text": "", "Weight": 0}),
+                           ui.HGroup({"Weight": 0}, [ui.HGap(), ui.Button({"ID": "Cancel", "Text": "Cancel"})])]))
+            self.items = self.window.GetItems()
+            self.timer = ui.Timer({"ID": "BMTick", "Interval": 250})
+        self.window.Show()
+
+    def run(self, command, timeout, label):
+        import subprocess
+        import threading
+        import time
+        try:
+            self._open()
+        except Exception:  # noqa: BLE001 - no UI toolkit: just wait
+            return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 encoding="utf-8", errors="replace",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        output, state = {}, {"cancelled": False}
+        reader = threading.Thread(target=lambda: output.update(zip(("out", "err"), child.communicate())), daemon=True)
+        reader.start()
+        started = time.time()
+        self.items["Label"].Text = label
+        self.items["Time"].Text = "0 s"
+
+        def tick(event):
+            elapsed = time.time() - started
+            self.items["Time"].Text = f"{elapsed:.0f} s"
+            if elapsed > timeout and child.poll() is None:
+                child.kill()
+            if not reader.is_alive():
+                self.dispatcher.ExitLoop()
+
+        def cancel(event):
+            if child.poll() is None:
+                state["cancelled"] = True
+                child.kill()
+            self.dispatcher.ExitLoop()
+        self.dispatcher.On.BMTick.Timeout = tick
+        self.window.On.Cancel.Clicked = cancel
+        self.window.On.BMProgress.Close = cancel
+        self.timer.Start()
+        self.dispatcher.RunLoop()
+        self.timer.Stop()
+        reader.join()
+        if state["cancelled"]:
+            raise Cancelled()
+        return subprocess.CompletedProcess(command, child.returncode, output.get("out", ""), output.get("err", ""))
+
+    def close(self):
+        if self.window is not None:
+            self.window.Hide()
+
+
 def ask_transition(fusion, bmd, out_name, out_bpm, in_name, in_bpm, per_bar, settings):
     """Transition settings from the user, or None when cancelled."""
     ui = fusion.UIManager

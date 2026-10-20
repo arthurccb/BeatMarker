@@ -10,12 +10,13 @@ if str(ROOT) not in sys.path:
 for _name in [m for m in sys.modules if m == "beatmarker" or m.startswith("beatmarker.")]:
     del sys.modules[_name]  # always run the current code
 
-from beatmarker import dialogs, transition_side  # noqa: E402
+from beatmarker import dialogs, resolve_side, transition_side  # noqa: E402
 
 if "resolve" not in globals():
     raise RuntimeError("Start this from Resolve: Workspace > Scripts > Beat Markers - Beat-match transition.")
 
 _fusion, _bmd = globals().get("fusion"), globals().get("bmd")
+resolve_side.progress = dialogs.Progress(_fusion, _bmd)
 ctx = None
 try:
     ctx = transition_side.prepare(resolve)
@@ -31,8 +32,11 @@ try:
         else:
             transition_side.remember(choices)
             message = transition_side.apply(ctx, choices)
+except dialogs.Cancelled:
+    message = "Cancelled. Nothing was added to the timeline."
 except Exception as exc:  # noqa: BLE001 - the user has no console open
     message = f"Something went wrong: {type(exc).__name__}: {exc}\n\n{traceback.format_exc()[-1500:]}"
+resolve_side.progress.close()
 if isinstance(ctx, dict):
     transition_side.write_log(ctx)
 if message:

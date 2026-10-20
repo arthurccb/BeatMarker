@@ -133,15 +133,19 @@ def plan(out_beats, in_beats, out_index, in_index, sync=64, ramp=32, who="incomi
         outgoing[start:] = walk(out_beats, start, out_beats[start], out_stretch)
     final_ratio = 1.0 if not final_bpm else (60.0 / final_bpm) / in_period
     incoming, sync_ratio = follow(outgoing, in_beats, out_index, in_index, sync, ramp, final_ratio)
+    sync_end = incoming[min(in_index + sync, len(incoming) - 1)]
+    ramp_end = incoming[min(in_index + sync + ramp, len(incoming) - 1)]
     report = {
         "who": who,
         "outgoing_bpm": round(60 / out_period, 3), "incoming_bpm": round(60 / in_period, 3),
         "shared_bpm": round(60 / shared, 3),
         "final_bpm": round(60 / (in_period * final_ratio), 3),
         "meet_at": round(outgoing[out_index], 4),
-        "sync_seconds": round(incoming[min(in_index + sync, len(incoming) - 1)] - incoming[in_index], 3),
-        "ramp_seconds": round(incoming[min(in_index + sync + ramp, len(incoming) - 1)]
-                              - incoming[min(in_index + sync, len(incoming) - 1)], 3),
+        "sync_end_at": round(sync_end, 4),
+        "ramp_end_at": round(ramp_end, 4),
+        "outgoing_ramp_at": round(outgoing[max(0, out_index - in_index - ramp)], 4) if who != "incoming" else None,
+        "sync_seconds": round(sync_end - incoming[in_index], 3),
+        "ramp_seconds": round(ramp_end - sync_end, 3),
         "incoming_sync_ratio": round(sync_ratio, 6),
         "outgoing_ratio": round(out_ratio, 6),
     }
