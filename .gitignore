@@ -2,3 +2,5 @@
 cache/
 __pycache__/
 last_run.log
+tools/
+renders/

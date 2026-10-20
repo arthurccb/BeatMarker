@@ -52,8 +52,17 @@ cleaned, detected beats as before. `"steady"` forces the grid and `"follow"` tur
 
 `last_run.log` lists what the cleanup changed per song, including `grid_fit` (fitted BPM, share of beats on it, spread).
 
+## Transitions (in progress)
+Beat-matched transitions between two songs use the same beats. `beatmarker/transition.py` works out
+where every beat of both songs should play: the incoming song follows the outgoing beats for a
+sync length and then eases to its own (or a chosen) tempo, or the outgoing song eases to the
+incoming tempo, or both meet halfway. `beatmarker/stretch.py` renders a song through that map into
+a WAV: "keep" key with the [Rubber Band](https://breakfastquay.com/rubberband/) R3 engine, or
+"vinyl" (pitch follows tempo) by direct resampling. On a click track every beat lands within 1 ms.
+The Resolve side (dialog, placing the render on the timeline) is next.
+
 ## Setup
-Run `setup.cmd` once. It needs Python 3 and ffmpeg on PATH. On first use the model (~80 MB) downloads to `%USERPROFILE%\.cache\torch`.
+Run `setup.cmd` once. It needs Python 3 and ffmpeg on PATH, and downloads the Rubber Band command-line tool (GPL) into `tools/`. On first use the model (~80 MB) downloads to `%USERPROFILE%\.cache\torch`.
 
 ## Tests
 `python -m unittest discover -s tests -v`
