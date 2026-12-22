@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 from beatmarker import analyze as analyzer, placement
@@ -16,7 +17,8 @@ progress = None  # set by the menu items: shows a window while a child process w
 DEFAULTS = {"mode": "beats", "every": 1, "beats_per_bar": "auto", "cycle_bars": "auto",
             "colors": ["Red", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "Cream"], "unsure_color": "Cocoa",
             "remove_doubles": True, "fold_double_time": True, "fill_missed_beats": True,
-            "grid": "auto", "replace_previous": True, "marker_origin": "source", "analysis_timeout_seconds": 900}
+            "grid": "auto", "replace_previous": True, "marker_origin": "source", "device": "auto",
+            "delete_empty_tracks": False, "analysis_timeout_seconds": 900}
 
 
 def load_config():
@@ -39,7 +41,7 @@ def run_child(command, timeout, label):
                           timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def analyze(path, timeout):
+def analyze(path, timeout, device="auto"):
     try:  # cached songs are read here directly: no child process at all
         cached = analyzer.cache_file(path)
         if cached.is_file():
@@ -48,8 +50,9 @@ def analyze(path, timeout):
             return result
     except (OSError, ValueError):
         pass
-    child = run_child([ANALYZER, path], timeout,
-                      f"Finding the beats in {Path(path).name}. A new song takes 20-60 seconds; after that it is cached.")
+    child = run_child([ANALYZER, path, device], timeout,
+                      f"Finding the beats in {Path(path).name}. A new song takes 20-60 seconds "
+                      "(first run may also download the ~78 MB model); after that it is cached.")
     for line in reversed(child.stdout.splitlines()):
         if line.startswith("BEATS_RESULT:"):
             result = json.loads(line[len("BEATS_RESULT:"):])
@@ -66,9 +69,23 @@ def number(value):
         return None
 
 
+def frame_rate(value, default=25.0):
+    """Parse Resolve timeline/clip frame rate strings such as 24, '23.976', or '29.97 DF'."""
+    direct = number(value)
+    if direct and direct > 0:
+        return direct
+    if isinstance(value, str):
+        match = re.search(r"\d+(?:\.\d+)?", value)
+        if match:
+            parsed = float(match.group(0))
+            if parsed > 0:
+                return parsed
+    return default
+
+
 def candidates(item, pool_item, timeline_fps):
     """Ways Resolve can tell us which part of the file the clip plays, most trusted first."""
-    source_fps = number(pool_item.GetClipProperty("FPS")) or timeline_fps
+    source_fps = frame_rate(pool_item.GetClipProperty("FPS"), timeline_fps)
     left = number(item.GetLeftOffset(True)) or 0.0
     duration = number(item.GetDuration(True)) or 0.0
     start_frame, end_frame = number(item.GetSourceStartFrame()), number(item.GetSourceEndFrame())
@@ -100,7 +117,7 @@ def song_of(item, timeline_fps, config, analyses, log):
     if not path or not os.path.isfile(path):
         raise Skip(f"{name}: skipped - no media file behind this clip (compound, Fusion or generated clip?).")
     if path not in analyses:
-        result = analyze(path, config["analysis_timeout_seconds"])
+        result = analyze(path, config["analysis_timeout_seconds"], config.get("device", "auto"))
         result["labels"], result["cleanup"] = placement.clean(result["beats"], result["downbeats"], config)
         analyses[path] = result
     result = analyses[path]
@@ -154,10 +171,13 @@ def mark_selected(resolve):
     timeline = project.GetCurrentTimeline() if project else None
     if not timeline:
         return "Open a timeline first."
+    if not hasattr(timeline, "GetSelectedClips"):
+        return ("Your version of DaVinci Resolve does not expose Timeline.GetSelectedClips(). "
+                "BeatMarker requires DaVinci Resolve Studio 21.0.4 or newer.")
     items = timeline.GetSelectedClips() or []
     if not items:
-        return "Select one or more clips in the timeline, then run Beat Markers again."
-    timeline_fps = number(timeline.GetSetting("timelineFrameRate")) or 25.0
+        return "Select one or more clips in the timeline, then run BeatMarker again."
+    timeline_fps = frame_rate(timeline.GetSetting("timelineFrameRate"))
     analyses, lines, log = {}, [], [f"timeline={timeline.GetName()} fps={timeline_fps} config={config}"]
     for item in items:
         try:

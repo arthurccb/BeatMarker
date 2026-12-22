@@ -70,6 +70,48 @@ class ProgressWindow(unittest.TestCase):
         with self.assertRaises(dialogs.Cancelled):
             window.run([sys.executable, "-c", "import time; time.sleep(30)"], 60, "Long")
 
+    def test_timeout_kills_the_child_and_raises_timeout_error(self):
+        window, _ = progress()
+        with self.assertRaises(TimeoutError):
+            window.run([sys.executable, "-c", "import time; time.sleep(30)"], 0.3, "Slow")
+
+
+class TransitionDialog(unittest.TestCase):
+    def test_missing_uimanager_reports_studio_requirement(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            dialogs.ask_transition(None, None, "Out", 128, "In", 120, 4,
+                                   {"who": "incoming", "sync_bars": 8, "ramp_bars": 4, "final_bpm": None, "pitch": "keep"})
+        self.assertIn("DaVinci Resolve Studio", str(ctx.exception))
+
+    def test_rejects_invalid_final_bpm_and_accepts_valid(self):
+        dispatcher = Dispatcher()
+        items = {
+            "Who": mock.Mock(CurrentIndex=0),
+            "Sync": mock.Mock(Value=8),
+            "Ramp": mock.Mock(Value=4),
+            "Final": mock.Mock(Text="-120"),
+            "Pitch": mock.Mock(CurrentIndex=0),
+            "Info": mock.Mock(Text=""),
+        }
+        dispatcher.window.GetItems.return_value = items
+        fusion = mock.Mock()
+        bmd = mock.Mock()
+        bmd.UIDispatcher.return_value = dispatcher
+
+        def drive():
+            for bad in ("-120", "0", "nan", "inf", "5", "999"):
+                items["Final"].Text = bad
+                dispatcher.window.On.OK.Clicked(None)
+                self.assertFalse(dispatcher.exit.is_set(), f"should reject {bad}")
+                self.assertIn("between", items["Info"].Text)
+            items["Final"].Text = "124.5"
+            dispatcher.window.On.OK.Clicked(None)
+
+        dispatcher.RunLoop = drive
+        result = dialogs.ask_transition(fusion, bmd, "Out", 128, "In", 120, 4,
+                                        {"who": "incoming", "sync_bars": 8, "ramp_bars": 4, "final_bpm": None, "pitch": "keep"})
+        self.assertEqual(result["final_bpm"], 124.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-"""Entry point for Resolve's Workspace > Scripts > Beat Markers - Beat-match transition. Not run by hand."""
+"""Entry point for Resolve's Workspace > Scripts > Utility > BeatMarker transition item. Not run by hand."""
 
 from pathlib import Path
 import sys
@@ -13,7 +13,7 @@ for _name in [m for m in sys.modules if m == "beatmarker" or m.startswith("beatm
 from beatmarker import dialogs, resolve_side, transition_side  # noqa: E402
 
 if "resolve" not in globals():
-    raise RuntimeError("Start this from Resolve: Workspace > Scripts > Beat Markers - Beat-match transition.")
+    raise RuntimeError("Start this from Resolve: Workspace > Scripts > Utility > BeatMarker - Beat-match transition.")
 
 _fusion, _bmd = globals().get("fusion"), globals().get("bmd")
 resolve_side.progress = dialogs.Progress(_fusion, _bmd)

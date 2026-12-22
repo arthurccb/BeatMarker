@@ -106,7 +106,7 @@ class Transition(unittest.TestCase):
         self.in_file.write_bytes(b"x")
         songs = {str(self.out_file): (grid(128, 200), 200.0), str(self.in_file): (grid(120, 180), 180.0)}
 
-        def analyze(path, timeout):
+        def analyze(path, timeout, device="auto"):
             beats, duration = songs[path]
             return {"ok": True, "beats": beats, "downbeats": beats[::4], "bpm": None, "duration": duration, "cached": True}
         # outgoing at the timeline start; incoming from 10 s into its file, 150 s later
@@ -177,11 +177,20 @@ class Transition(unittest.TestCase):
         transition_side.apply(transition_side.prepare(self.resolve), self.choices(sync_bars=4))
         self.assertEqual(len(self.timeline.markers), 3)
 
-    def test_empty_tracks_are_removed_first(self):
+    def test_empty_tracks_are_kept_by_default(self):
         for index in (3, 4, 5):
             self.timeline.contents[("audio", index)] = []
         self.timeline.tracks = 5
         transition_side.apply(transition_side.prepare(self.resolve), self.choices())
+        self.assertEqual(self.timeline.tracks, 6)  # existing empty tracks stay untouched + new render track
+
+    def test_empty_tracks_are_removed_when_enabled(self):
+        for index in (3, 4, 5):
+            self.timeline.contents[("audio", index)] = []
+        self.timeline.tracks = 5
+        ctx = transition_side.prepare(self.resolve)
+        ctx["config"]["delete_empty_tracks"] = True
+        transition_side.apply(ctx, self.choices())
         self.assertEqual(self.timeline.tracks, 3)  # 1 and 2 with songs, plus the new render track
 
     def test_render_of_a_render_keeps_a_short_name(self):

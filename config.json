@@ -11,5 +11,7 @@
   "grid": "auto",
   "replace_previous": true,
   "marker_origin": "source",
+  "device": "auto",
+  "delete_empty_tracks": false,
   "analysis_timeout_seconds": 900
 }

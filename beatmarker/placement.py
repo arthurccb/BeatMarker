@@ -26,7 +26,7 @@ def source_window(candidates, file_duration, tolerance=0.05):
     """Pick the first (name, start_sec, end_sec) candidate that lies inside the file.
 
     Resolve reports a clip's used source range in several ways whose units are not documented well;
-    the first one that fits the file's length wins, and its name is reported so a trial can show it."""
+    the first one that fits the file's length wins, and its name is logged in last_run.log."""
     for name, start, end in candidates:
         if start is None or end is None or start == end:
             continue

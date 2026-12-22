@@ -18,7 +18,7 @@ ROOT = resolve_side.ROOT
 STRETCH = ROOT / "beatmarker" / "stretch.py"
 RENDERS = ROOT / "renders"
 SETTINGS = ROOT / "last_transition.json"
-BIN = "Beat Markers renders"
+BIN = "BeatMarker renders"
 DEFAULTS = {"who": "incoming", "sync_bars": 16, "ramp_bars": 8, "final_bpm": None, "pitch": "keep"}
 
 
@@ -58,16 +58,20 @@ def prepare(resolve):
     timeline = project.GetCurrentTimeline() if project else None
     if not timeline:
         return "Open a timeline first."
+    if not hasattr(timeline, "GetSelectedClips"):
+        return ("Your version of DaVinci Resolve does not expose Timeline.GetSelectedClips(). "
+                "BeatMarker requires DaVinci Resolve Studio 21.0.4 or newer.")
     items = audio_items(timeline.GetSelectedClips() or [])
     if len(items) != 2:
         return ("Select exactly two songs on audio tracks: the one that is playing (outgoing) and the "
                 "one that comes in after it, overlapping where the mix should happen.")
-    fps = number(timeline.GetSetting("timelineFrameRate")) or 25.0
+    fps = resolve_side.frame_rate(timeline.GetSetting("timelineFrameRate"))
     items.sort(key=lambda i: number(i.GetStart(True)) or 0)
     log = [f"transition timeline={timeline.GetName()} fps={fps}"]
     songs, analyses = [], {}
     for item in items:
-        speed = (item.GetSpeed() or {}).get("Percentage", 100.0) if hasattr(item, "GetSpeed") else 100.0
+        raw_speed = item.GetSpeed() if hasattr(item, "GetSpeed") else None
+        speed = raw_speed.get("Percentage", 100.0) if isinstance(raw_speed, dict) else 100.0
         if abs(float(speed) - 100.0) > 0.01:
             return f"{item.GetName()} plays at {float(speed):g}% speed. Set both songs to 100%; the transition sets the tempo."
         try:
@@ -77,11 +81,14 @@ def prepare(resolve):
         start, end = window[1], window[2]
         if end < start:
             return f"{item.GetName()} plays reversed; transitions need both songs playing forwards."
+        bpm = result["cleanup"].get("bpm") or result.get("bpm")
+        if len(result["labels"]) < 2 or not bpm:
+            return f"{item.GetName()}: not enough beats were detected to build a beat-matched transition."
         songs.append({"item": item, "name": item.GetName(), "path": path, "result": result,
                       "window": (start, end), "frame": number(item.GetStart(True)),
                       "end_frame": number(item.GetEnd(True)) if hasattr(item, "GetEnd") else None,
                       "labels": result["labels"], "per_bar": result["cleanup"]["beats_per_bar"],
-                      "bpm": result["cleanup"].get("bpm") or result.get("bpm")})
+                      "bpm": bpm})
     out, inc = songs
     if out["end_frame"] is not None and inc["frame"] >= out["end_frame"]:
         return (f"{inc['name']} starts after {out['name']} ends. Overlap them on the timeline by about the "
@@ -205,7 +212,6 @@ def apply(ctx, choices):
                              final_bpm=choices.get("final_bpm"))
     report = result["report"]
     log.append(f"choices={choices} meet out_beat={k} in_beat={j} report={report}")
-    delete_empty_tracks(ctx["timeline"], log)
     timeout = ctx["config"]["analysis_timeout_seconds"]
     lines = []
     out_render = None
@@ -213,6 +219,8 @@ def apply(ctx, choices):
         out_render = render_song(out, [label[0] for label in out["labels"]], result["outgoing"], fps,
                                  "out " + choices["who"], choices["pitch"], timeout)
     render = render_song(inc, in_beats, result["incoming"], fps, "in " + choices["who"], choices["pitch"], timeout)
+    if ctx["config"].get("delete_empty_tracks", False):
+        delete_empty_tracks(ctx["timeline"], log)
     if out_render:
         track, _ = place(ctx, out, out_render, result["outgoing"], "Beat-matched out", log)
         lines.append(f"{out['name']}: eased to {report['shared_bpm']:g} BPM, on new audio track A{track}.")

@@ -79,6 +79,15 @@ class OtherModes(unittest.TestCase):
         with self.assertRaises(ValueError):
             transition.plan(OUT, IN, OUT_AT, IN_AT, who="sideways")
 
+    def test_invalid_final_bpm_rejected(self):
+        for bad in (0, -120, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                transition.plan(OUT, IN, OUT_AT, IN_AT, final_bpm=bad)
+
+    def test_single_beat_rejected_cleanly(self):
+        with self.assertRaises(ValueError):
+            transition.plan([1.0], IN, 0, 0)
+
 
 class LiveTiming(unittest.TestCase):
     def test_follows_a_drifting_outgoing_song(self):

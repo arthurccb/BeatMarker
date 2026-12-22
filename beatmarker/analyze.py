@@ -1,6 +1,6 @@
 """Find beats and downbeats in a media file. Runs in the project's .venv (not inside Resolve).
 
-    .venv\\Scripts\\python.exe beatmarker\\analyze.py <media file>
+    .venv\\Scripts\\python.exe beatmarker\\analyze.py <media file> [device]
 
 Decodes the audio with ffmpeg, runs the beat_this tracker and prints one line
 "BEATS_RESULT:<json>" with {"ok", "beats", "downbeats", "bpm", "duration", "cached"}.
@@ -58,7 +58,16 @@ def estimate_bpm(beats):
     return round(60.0 / median, 2) if median > 0 else None
 
 
-def analyze(path):
+def resolve_device(setting=None):
+    """Choose the PyTorch device ('cuda' if available when set to 'auto', otherwise 'cpu')."""
+    choice = (setting or os.environ.get("BEATMARKER_DEVICE") or "auto").strip().lower()
+    if choice == "auto":
+        import torch
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return choice
+
+
+def analyze(path, device="auto"):
     target = cache_file(path)
     if target.is_file():
         result = json.loads(target.read_text(encoding="utf-8"))
@@ -66,7 +75,7 @@ def analyze(path):
         return result
     from beat_this.inference import Audio2Beats
     signal = decode(path)
-    tracker = Audio2Beats(checkpoint_path="final0", device="cpu", dbn=False)
+    tracker = Audio2Beats(checkpoint_path="final0", device=resolve_device(device), dbn=False)
     beats, downbeats = tracker(signal, SAMPLE_RATE)
     beats = [round(float(t), 4) for t in beats]
     result = {"ok": True, "file": str(path), "beats": beats,
@@ -79,11 +88,12 @@ def analyze(path):
 
 
 def main(argv):
-    if len(argv) != 2:
-        print(PREFIX + json.dumps({"ok": False, "error": "usage: analyze.py <media file>"}))
+    if len(argv) not in (2, 3):
+        print(PREFIX + json.dumps({"ok": False, "error": "usage: analyze.py <media file> [device]"}))
         return 2
     try:
-        result = analyze(argv[1])
+        device = argv[2] if len(argv) == 3 else "auto"
+        result = analyze(argv[1], device=device)
     except Exception as exc:  # noqa: BLE001 - the Resolve side shows this text to the user
         result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     print(PREFIX + json.dumps(result))

@@ -1,7 +1,13 @@
 .venv/
 cache/
 __pycache__/
+*.py[cod]
+.pytest_cache/
 last_run.log
 tools/
 renders/
 last_transition.json
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

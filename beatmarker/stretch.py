@@ -17,7 +17,9 @@ Prints one line "STRETCH_RESULT:<json>" with {"ok", "out", "seconds", "error"}.
 """
 
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -32,6 +34,21 @@ PREFIX = "STRETCH_RESULT:"
 RATE = 48000
 CHANNELS = 2  # mono sources play on both sides
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def find_rubberband():
+    env = os.environ.get("BEATMARKER_RUBBERBAND")
+    if env and Path(env).is_file():
+        return env
+    if RUBBERBAND.is_file():
+        return str(RUBBERBAND)
+    found = shutil.which("rubberband-r3")
+    if found:
+        return found
+    raise RuntimeError(
+        f"Rubber Band R3 is missing ({RUBBERBAND}). Run setup.cmd, add rubberband-r3 to PATH, "
+        "or set BEATMARKER_RUBBERBAND."
+    )
 
 
 def run(command):
@@ -77,9 +94,7 @@ def keep_key(samples, points, frames_out, work):
     # A "0 0" key frame makes Rubber Band compute 0/0 and leave the first stretch out; the start
     # of the file is always a key frame anyway.
     timemap.write_text("".join(f"{s} {t}\n" for s, t in points if s > 0 and t > 0), encoding="ascii")
-    if not RUBBERBAND.is_file():
-        raise RuntimeError(f"Rubber Band is missing ({RUBBERBAND}). Run setup.cmd.")
-    run([str(RUBBERBAND), "-q", "--fine", "--ignore-clipping", "-M", str(timemap),
+    run([find_rubberband(), "-q", "--fine", "--ignore-clipping", "-M", str(timemap),
          "-D", f"{frames_out / RATE:.9f}", str(source), str(target)])
     return read_wav(target, samples.shape[1])
 
@@ -130,18 +145,21 @@ def keep_key_part(samples, points, frames_out, work, fade=960):
         copy(0, frames_out, points[0][1] - points[0][0])
         return out
     (s0, t0), (s1, t1) = span[0], span[-1]
-    middle = keep_key(samples[s0:s1], [(s - s0, t - t0) for s, t in span], t1 - t0, work)[:t1 - t0]
+    middle = keep_key(samples[s0:s1], [(s - s0, t - t0) for s, t in span], t1 - t0, work)[:min(t1 - t0, frames_out - t0)]
     end = t0 + len(middle)
-    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)[:, None]
-    copy(0, t0 + fade, t0 - s0)                     # unchanged start
-    joined = out[t0:t0 + fade].copy()
+    n_in = min(fade, len(middle), max(0, frames_out - t0))
+    n_out = min(fade, len(middle), end)
+    copy(0, t0 + n_in, t0 - s0)                     # unchanged start
+    joined = out[t0:t0 + n_in].copy()
     out[t0:end] = middle
-    if s0 > points[0][0]:
-        out[t0:t0 + fade] = joined * (1 - ramp) + middle[:fade] * ramp
-    if s1 < points[-1][0]:
-        tail = out[end - fade:end].copy()
-        copy(end - fade, frames_out, t1 - s1)       # unchanged end
-        out[end - fade:end] = tail * (1 - ramp) + out[end - fade:end] * ramp
+    if s0 > points[0][0] and n_in > 0:
+        ramp_in = np.linspace(0.0, 1.0, n_in, dtype=np.float32)[:, None]
+        out[t0:t0 + n_in] = joined * (1 - ramp_in) + middle[:n_in] * ramp_in
+    if s1 < points[-1][0] and n_out > 0:
+        tail = out[end - n_out:end].copy()
+        copy(end - n_out, frames_out, t1 - s1)      # unchanged end
+        ramp_out = np.linspace(0.0, 1.0, n_out, dtype=np.float32)[:, None]
+        out[end - n_out:end] = tail * (1 - ramp_out) + out[end - n_out:end] * ramp_out
     return out
 
 

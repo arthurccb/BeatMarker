@@ -17,6 +17,7 @@ Who moves:
 """
 
 from bisect import bisect_left
+import math
 
 WHO = ("incoming", "outgoing", "middle")
 
@@ -112,8 +113,12 @@ def plan(out_beats, in_beats, out_index, in_index, sync=64, ramp=32, who="incomi
         raise ValueError(f"who must be one of {WHO}")
     if not 0 <= out_index < len(out_beats) or not 0 <= in_index < len(in_beats):
         raise ValueError("meeting beat outside the song")
+    if final_bpm is not None and (not math.isfinite(final_bpm) or final_bpm <= 0):
+        raise ValueError("final_bpm must be a positive number")
     out_period = local_period(out_beats, out_index)
     in_period = local_period(in_beats, in_index)
+    if out_period <= 0 or in_period <= 0:
+        raise ValueError("not enough beats detected to calculate tempo")
     if who == "incoming":
         shared = out_period
     elif who == "outgoing":

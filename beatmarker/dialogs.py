@@ -1,26 +1,29 @@
 """Small windows in Resolve's own UI toolkit (fusion.UIManager). Runs inside Resolve."""
 
+import math
+
 WHO = [("incoming", "Incoming follows: it plays at the outgoing tempo, then eases to its own"),
        ("outgoing", "Outgoing leads: it eases to the incoming tempo before the mix"),
        ("middle", "Meet in the middle: both move to the tempo halfway between")]
 PITCH = [("keep", "Keep key (tempo changes, pitch stays)"),
          ("vinyl", "Vinyl (pitch follows tempo, like a turntable)")]
+MIN_BPM, MAX_BPM = 20.0, 400.0
 
 
 def show(fusion, bmd, text):
     """A message with an OK button; also printed to the console."""
-    print(f"Beat Markers: {text}")
+    print(f"BeatMarker: {text}")
     try:
         ui = fusion.UIManager
         dispatcher = bmd.UIDispatcher(ui)
-        window = dispatcher.AddWindow({"ID": "BeatMarkers", "WindowTitle": "Beat Markers", "Geometry": [300, 300, 560, 200]},
+        window = dispatcher.AddWindow({"ID": "BeatMarker", "WindowTitle": "BeatMarker", "Geometry": [300, 300, 560, 200]},
                                       ui.VGroup([ui.Label({"ID": "Text", "Text": text, "WordWrap": True}),
                                                  ui.Button({"ID": "OK", "Text": "OK"})]))
 
         def close(event):
             dispatcher.ExitLoop()
         window.On.OK.Clicked = close
-        window.On.BeatMarkers.Close = close
+        window.On.BeatMarker.Close = close
         window.Show()
         dispatcher.RunLoop()
         window.Hide()
@@ -47,7 +50,7 @@ class Progress:
             ui = self.fusion.UIManager
             self.dispatcher = self.bmd.UIDispatcher(ui)
             self.window = self.dispatcher.AddWindow(
-                {"ID": "BMProgress", "WindowTitle": "Beat Markers - working", "Geometry": [320, 320, 560, 150]},
+                {"ID": "BMProgress", "WindowTitle": "BeatMarker - working", "Geometry": [320, 320, 560, 150]},
                 ui.VGroup([ui.Label({"ID": "Label", "Text": "", "WordWrap": True}),
                            ui.Label({"ID": "Time", "Text": "", "Weight": 0}),
                            ui.HGroup({"Weight": 0}, [ui.HGap(), ui.Button({"ID": "Cancel", "Text": "Cancel"})])]))
@@ -67,7 +70,7 @@ class Progress:
         child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                  encoding="utf-8", errors="replace",
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        output, state = {}, {"cancelled": False, "looping": False, "done": False, "closed_by": None}
+        output, state = {}, {"cancelled": False, "timed_out": False, "looping": False, "done": False, "closed_by": None}
         reader = threading.Thread(target=lambda: output.update(zip(("out", "err"), child.communicate())), daemon=True)
         reader.start()
         started = time.time()
@@ -78,6 +81,7 @@ class Progress:
             elapsed = time.time() - started
             self.items["Time"].Text = f"{elapsed:.0f} s"
             if elapsed > timeout and child.poll() is None:
+                state["timed_out"] = True
                 child.kill()
 
         def finish(by):
@@ -126,6 +130,8 @@ class Progress:
                           f"window closed by {state['closed_by'] or 'finishing before it opened'}")
         if state["cancelled"]:
             raise Cancelled()
+        if state["timed_out"]:
+            raise TimeoutError(f"Timed out after {timeout} s. You can raise analysis_timeout_seconds in config.json.")
         return subprocess.CompletedProcess(command, child.returncode, output.get("out", ""), output.get("err", ""))
 
     def close(self):
@@ -135,14 +141,20 @@ class Progress:
 
 def ask_transition(fusion, bmd, out_name, out_bpm, in_name, in_bpm, per_bar, settings):
     """Transition settings from the user, or None when cancelled."""
-    ui = fusion.UIManager
-    dispatcher = bmd.UIDispatcher(ui)
+    try:
+        ui = fusion.UIManager
+        dispatcher = bmd.UIDispatcher(ui)
+    except Exception as exc:  # noqa: BLE001 - Resolve Free 19.1+ disables UIManager
+        raise RuntimeError(
+            "DaVinci Resolve's UI toolkit (UIManager) is not available. "
+            "BeatMarker's transition dialog requires DaVinci Resolve Studio."
+        ) from exc
 
     def row(label, widget):
         return ui.HGroup({"Weight": 0}, [ui.Label({"Text": label, "Weight": 0.35}), widget])
     final = settings.get("final_bpm")
     window = dispatcher.AddWindow(
-        {"ID": "BeatMatch", "WindowTitle": "Beat Markers - Beat-match transition", "Geometry": [300, 250, 620, 330]},
+        {"ID": "BeatMatch", "WindowTitle": "BeatMarker - Beat-match transition", "Geometry": [300, 250, 620, 350]},
         ui.VGroup([
             ui.Label({"Text": f"Outgoing: {out_name} ({out_bpm:g} BPM)\nIncoming: {in_name} ({in_bpm:g} BPM)",
                       "WordWrap": True, "Weight": 0}),
@@ -155,7 +167,8 @@ def ask_transition(fusion, bmd, out_name, out_bpm, in_name, in_bpm, per_bar, set
                                                      "PlaceholderText": f"its own tempo ({in_bpm:g})", "Weight": 0.65})),
             row("Pitch", ui.ComboBox({"ID": "Pitch", "Weight": 0.65})),
             ui.Label({"ID": "Info", "Text": "", "WordWrap": True, "Weight": 0}),
-            ui.HGroup({"Weight": 0}, [ui.HGap(), ui.Button({"ID": "Cancel", "Text": "Cancel"}),
+            ui.HGroup({"Weight": 0}, [ui.Label({"Text": "Homerius · homerius.org", "Weight": 0}), ui.HGap(),
+                                      ui.Button({"ID": "Cancel", "Text": "Cancel"}),
                                       ui.Button({"ID": "OK", "Text": "Make transition"})]),
         ]))
     items = window.GetItems()
@@ -180,6 +193,10 @@ def ask_transition(fusion, bmd, out_name, out_bpm, in_name, in_bpm, per_bar, set
             final_bpm = float(text) if text else None
         except ValueError:
             items["Info"].Text = "Type a number for the final BPM, or leave it empty for the song's own tempo."
+            return
+        if final_bpm is not None and (not math.isfinite(final_bpm) or not MIN_BPM <= final_bpm <= MAX_BPM):
+            items["Info"].Text = (f"Final BPM must be between {MIN_BPM:g} and {MAX_BPM:g}, "
+                                  "or leave it empty for the song's own tempo.")
             return
         answer.update({"who": WHO[items["Who"].CurrentIndex][0], "sync_bars": int(items["Sync"].Value),
                        "ramp_bars": int(items["Ramp"].Value), "final_bpm": final_bpm,
