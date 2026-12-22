@@ -44,6 +44,8 @@ Then delete the BeatMarker folder (keep `renders/` if any active Resolve project
 
 Select one or more timeline clips and run **Workspace > Scripts > Utility > BeatMarker - Mark selected clips**.
 
+![BeatMarker 8-colour beat markers and summary dialog in DaVinci Resolve Studio](docs/beat-markers.png)
+
 - The colour cycle defaults to **Red, Yellow, Green, Cyan, Blue, Purple, Pink, Cream** (8 beats = two 4/4 bars; in 3/4 and 6/8 it cycles every 6 beats). **Red** always starts a bar.
 - Beats where the pulse is uncertain are marked in **Cocoa** so you can quickly verify intros or breakdowns by ear.
 - Markers from earlier BeatMarker runs (tagged `beatmarker:` in custom data) are replaced automatically; your own markers are never touched.
@@ -62,6 +64,10 @@ After neural beat detection, pure-Python cleanup runs before markers are placed 
 ## Beat-matched transitions
 
 Place the incoming song on another audio track overlapping the outgoing song roughly where the mix should start, select both audio clips (both must play forwards at 100% speed), and run **Workspace > Scripts > Utility > BeatMarker - Beat-match transition**.
+
+![BeatMarker beat-match transition dialog](docs/transition-dialog.png)
+
+![Beat-matched transition result in DaVinci Resolve Studio with Fuchsia mix-point markers and disabled original clip](docs/transition-timeline.png)
 
 | Setting | Meaning |
 |---|---|
